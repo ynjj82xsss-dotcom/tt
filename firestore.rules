@@ -1,0 +1,4030 @@
+import React, { useState, useEffect, useRef } from "react";
+import { 
+  MessageSquare, 
+  Send, 
+  Trash2, 
+  Plus, 
+  LogOut, 
+  Settings, 
+  User, 
+  Sparkles, 
+  ChevronDown, 
+  ChevronUp, 
+  Check, 
+  Loader2, 
+  Menu, 
+  X, 
+  Lock, 
+  Mail, 
+  BrainCircuit, 
+  RefreshCw, 
+  Copy, 
+  AlertCircle,
+  HelpCircle,
+  Sun,
+  Moon,
+  Monitor,
+  Square,
+  Paperclip,
+  FileText,
+  Mic,
+  MicOff,
+  Download,
+  Edit2,
+  Terminal,
+  Command,
+  Zap,
+  EyeOff,
+  ShieldAlert,
+  Shield,
+  ListFilter,
+  Activity,
+  Languages,
+  Globe,
+  Volume2
+} from "lucide-react";
+import Markdown from "react-markdown";
+import { motion, AnimatePresence } from "motion/react";
+import { translations, LANGUAGES } from "./locales";
+import { auth, db, OperationType, handleFirestoreError } from "./lib/firebase";
+import { Message, ChatSession, UserProfile, Attachment, Skill } from "./types";
+import { TypewriterText } from "./components/TypewriterText";
+import { TrueTypeLogo } from "./components/TrueTypeLogo";
+import { AttachmentPreviewModal } from "./components/AttachmentPreviewModal";
+import { ArtifactPanel, Artifact } from "./components/ArtifactPanel";
+import { LiveVoicePortal } from "./components/LiveVoicePortal";
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut,
+  onAuthStateChanged,
+  updateProfile,
+  User as FirebaseUser,
+  GoogleAuthProvider,
+  signInWithPopup
+} from "firebase/auth";
+import {
+  collection,
+  doc,
+  setDoc,
+  deleteDoc,
+  query,
+  where,
+  orderBy,
+  onSnapshot,
+  updateDoc
+} from "firebase/firestore";
+
+const OPENROUTER_FREE_MODELS = [
+  { id: "openrouter/free", name: "Auto-Router (Best Free Model)" },
+  { id: "meta-llama/llama-3.3-70b-instruct:free", name: "Llama 3.3 70B Instruct" },
+  { id: "meta-llama/llama-3.2-3b-instruct:free", name: "Llama 3.2 3B Instruct" },
+  { id: "google/gemma-4-31b-it:free", name: "Gemma 4 31B" },
+  { id: "openai/gpt-oss-120b:free", name: "GPT OSS 120B" },
+  { id: "qwen/qwen3-coder:free", name: "Qwen3 Coder 480B" },
+  { id: "nousresearch/hermes-3-llama-3.1-405b:free", name: "Hermes 3 405B" },
+  { id: "liquid/lfm-2.5-1.2b-thinking:free", name: "LFM 2.5 1.2B Thinking" }
+];
+
+const BUILTIN_SKILLS: Skill[] = [
+  {
+    id: "builtin_create_skill",
+    userId: "system",
+    name: "create-skill",
+    description: "Создать навык. Пример: /create-skill joke Расскажи шутку про",
+    prompt: "",
+    createdAt: 0
+  },
+  {
+    id: "builtin_delete_skill",
+    userId: "system",
+    name: "delete-skill",
+    description: "Удалить созданный ранее навык. Пример: /delete-skill joke",
+    prompt: "",
+    createdAt: 0
+  },
+  {
+    id: "builtin_help",
+    userId: "system",
+    name: "help",
+    description: "Показать список всех доступных навыков",
+    prompt: "",
+    createdAt: 0
+  },
+  {
+    id: "builtin_code",
+    userId: "system",
+    name: "code",
+    description: "Написать чистый и оптимальный код по описанию",
+    prompt: "Напиши чистый, хорошо прокомментированный, современный и безопасный код по следующему описанию. Используй лучшие практики программирования:\n\n",
+    createdAt: 0
+  },
+  {
+    id: "builtin_summarize",
+    userId: "system",
+    name: "summarize",
+    description: "Сделать краткую, структурированную выжимку текста",
+    prompt: "Сделай краткую, содержательную и структурированную выжимку (summary) следующего текста. Выдели главные мысли в виде маркированного списка:\n\n",
+    createdAt: 0
+  },
+  {
+    id: "builtin_explain",
+    userId: "system",
+    name: "explain",
+    description: "Объяснить сложную тему или код простыми словами",
+    prompt: "Объясни следующую тему или фрагмент кода простыми словами, понятными даже новичку. Используй аналогии при необходимости:\n\n",
+    createdAt: 0
+  },
+  {
+    id: "builtin_translate",
+    userId: "system",
+    name: "translate",
+    description: "Перевести предоставленный текст на английский язык",
+    prompt: "Переведи следующий текст на английский язык, сохраняя стиль, эмоциональный окрас и контекст:\n\n",
+    createdAt: 0
+  },
+  {
+    id: "builtin_me",
+    userId: "system",
+    name: "me",
+    description: "Настроить персонализацию ИИ (запустить интерактивный опрос)",
+    prompt: "Я хочу настроить свой профиль персонализации. Пожалуйста, поприветствуй меня и начни задавать вопросы по одному, чтобы узнать мои предпочтения!\n\n",
+    createdAt: 0
+  },
+  {
+    id: "builtin_secret",
+    userId: "system",
+    name: "secret",
+    description: "Запустить новый приватный инкогнито-чат (без сохранения в облако)",
+    prompt: "",
+    createdAt: 0
+  }
+];
+
+export default function App() {
+  // Auth states
+  const [user, setUser] = useState<FirebaseUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [isSignUp, setIsSignUp] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [authError, setAuthError] = useState("");
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+
+  // Chat states
+  const [activeArtifact, setActiveArtifact] = useState<Artifact | null>(null);
+  const [isVoicePortalOpen, setIsVoicePortalOpen] = useState(false);
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
+  const [inputMessage, setInputMessage] = useState("");
+  const [useThinking, setUseThinking] = useState(false);
+  const [themeMode, setThemeMode] = useState<'light' | 'dark' | 'system'>(() => {
+    const savedTheme = localStorage.getItem("truetype_theme");
+    if (savedTheme === "light" || savedTheme === "dark" || savedTheme === "system") {
+      return savedTheme;
+    }
+    const legacyDark = localStorage.getItem("truetype_dark_theme");
+    if (legacyDark === "true") return "dark";
+    if (legacyDark === "false") return "light";
+    return "system";
+  });
+  const [isDarkMode, setIsDarkMode] = useState(false);
+  const [isLoadingResponse, setIsLoadingResponse] = useState(false);
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const [showIntro, setShowIntro] = useState(true);
+
+  // Security/Safety filters configuration
+  const [cyberFilter, setCyberFilter] = useState<boolean>(() => {
+    return localStorage.getItem("truetype_cyber_filter") !== "false";
+  });
+  const [illegalFilter, setIllegalFilter] = useState<boolean>(() => {
+    return localStorage.getItem("truetype_illegal_filter") !== "false";
+  });
+  const [leakFilter, setLeakFilter] = useState<boolean>(() => {
+    return localStorage.getItem("truetype_leak_filter") !== "false";
+  });
+  const [loaderStyle, setLoaderStyle] = useState<"classic" | "minimal" | "matrix" | "wave" | "orbit">(() => {
+    return (localStorage.getItem("truetype_loader_style") as "classic" | "minimal" | "matrix" | "wave" | "orbit") || "classic";
+  });
+  const [securityLogs, setSecurityLogs] = useState<any[]>([]);
+  const [activeSettingsTab, setActiveSettingsTab] = useState<"profile" | "security">("profile");
+
+  // Internationalization and Translation states
+  const [appLang, setAppLang] = useState<string>(() => {
+    const saved = localStorage.getItem("truetype_lang");
+    if (saved) return saved;
+    const browserLang = navigator.language.split("-")[0];
+    const availableCodes = LANGUAGES.map(l => l.code);
+    return availableCodes.includes(browserLang) ? browserLang : "ru";
+  });
+
+  const [autoTranslate, setAutoTranslate] = useState<boolean>(() => {
+    const saved = localStorage.getItem("truetype_auto_translate");
+    return saved !== "false";
+  });
+
+  const [translatingMessageId, setTranslatingMessageId] = useState<string | null>(null);
+  const [translatedMessages, setTranslatedMessages] = useState<Record<string, string>>(() => {
+    const saved = localStorage.getItem("truetype_translated_messages");
+    return saved ? JSON.parse(saved) : {};
+  });
+
+  // Sync to local storage
+  useEffect(() => {
+    localStorage.setItem("truetype_lang", appLang);
+  }, [appLang]);
+
+  useEffect(() => {
+    localStorage.setItem("truetype_auto_translate", String(autoTranslate));
+  }, [autoTranslate]);
+
+  useEffect(() => {
+    localStorage.setItem("truetype_translated_messages", JSON.stringify(translatedMessages));
+  }, [translatedMessages]);
+
+  // Helper to translate UI key
+  const t = (key: string): string => {
+    const langDict = translations[appLang] || translations["ru"];
+    return langDict[key] || translations["ru"][key] || key;
+  };
+
+  // Sync security settings with localStorage
+  useEffect(() => {
+    localStorage.setItem("truetype_cyber_filter", String(cyberFilter));
+  }, [cyberFilter]);
+
+  useEffect(() => {
+    localStorage.setItem("truetype_illegal_filter", String(illegalFilter));
+  }, [illegalFilter]);
+
+  useEffect(() => {
+    localStorage.setItem("truetype_leak_filter", String(leakFilter));
+  }, [leakFilter]);
+
+  useEffect(() => {
+    localStorage.setItem("truetype_loader_style", loaderStyle);
+  }, [loaderStyle]);
+
+  // Skills states
+  const [customSkills, setCustomSkills] = useState<Skill[]>([]);
+  const [activeSkillIndex, setActiveSkillIndex] = useState(0);
+
+  // Derived skills calculations
+  const allSkills = [...BUILTIN_SKILLS, ...customSkills];
+  const isTypingCommand = inputMessage.startsWith("/") && !inputMessage.includes(" ");
+  const currentFirstWord = inputMessage.split(" ")[0];
+  const commandQuery = isTypingCommand ? currentFirstWord.substring(1).toLowerCase() : "";
+  const filteredSkills = isTypingCommand 
+    ? allSkills.filter(skill => skill.name.toLowerCase().includes(commandQuery)) 
+    : [];
+  const showSkillDropdown = isTypingCommand && filteredSkills.length > 0;
+
+  useEffect(() => {
+    setActiveSkillIndex(0);
+  }, [inputMessage]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setShowIntro(false);
+    }, 3200);
+    return () => clearTimeout(timer);
+  }, []);
+
+  // Selected model / provider
+  const [selectedProvider, setSelectedProvider] = useState<"truetype" | "openrouter">(() => {
+    return (localStorage.getItem("truetype_provider") as "truetype" | "openrouter") || "truetype";
+  });
+  const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false);
+  const [selectedModel, setSelectedModel] = useState<string>(() => {
+    return localStorage.getItem("truetype_model") || "openrouter/free";
+  });
+
+  // Sync provider and model selection with localStorage
+  useEffect(() => {
+    localStorage.setItem("truetype_provider", selectedProvider);
+    if (selectedProvider === "openrouter") {
+      setSelectedModel("openrouter/free");
+    }
+  }, [selectedProvider]);
+
+  useEffect(() => {
+    localStorage.setItem("truetype_model", selectedModel);
+  }, [selectedModel]);
+
+  // Helper to download assistant generated attachments
+  const downloadAttachment = (att: Attachment) => {
+    try {
+      const link = document.createElement("a");
+      link.href = att.base64;
+      link.download = att.name;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch (err) {
+      console.error("Failed to download attachment:", err);
+    }
+  };
+
+  // File Attachments state
+  const [attachedFiles, setAttachedFiles] = useState<Attachment[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
+
+  // Voice recording state
+  const [isListening, setIsListening] = useState(false);
+  const [recognitionError, setRecognitionError] = useState<string | null>(null);
+  const recognitionRef = useRef<any>(null);
+
+  useEffect(() => {
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (SpeechRecognition) {
+      const rec = new SpeechRecognition();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = "ru-RU";
+
+      rec.onresult = (event: any) => {
+        let interimTranscript = '';
+        let finalTranscript = '';
+
+        for (let i = event.resultIndex; i < event.results.length; ++i) {
+          if (event.results[i].isFinal) {
+            finalTranscript += event.results[i][0].transcript;
+          } else {
+            interimTranscript += event.results[i][0].transcript;
+          }
+        }
+
+        if (finalTranscript) {
+          setInputMessage((prev) => {
+            const separator = prev.trim() ? " " : "";
+            return prev + separator + finalTranscript;
+          });
+        }
+      };
+
+      rec.onstart = () => {
+        setIsListening(true);
+        setRecognitionError(null);
+      };
+
+      rec.onerror = (event: any) => {
+        console.error("Speech recognition error:", event.error);
+        if (event.error === "not-allowed") {
+          setRecognitionError("Доступ к микрофону заблокирован");
+        } else {
+          setRecognitionError(`Ошибка записи: ${event.error}`);
+        }
+        setIsListening(false);
+      };
+
+      rec.onend = () => {
+        setIsListening(false);
+      };
+
+      recognitionRef.current = rec;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (recognitionError) {
+      const timer = setTimeout(() => {
+        setRecognitionError(null);
+      }, 5000);
+      return () => clearTimeout(timer);
+    }
+  }, [recognitionError]);
+
+  const toggleListening = () => {
+    if (!recognitionRef.current) {
+      alert("Голосовой ввод не поддерживается вашим браузером. Попробуйте Google Chrome или Safari.");
+      return;
+    }
+
+    if (isListening) {
+      recognitionRef.current.stop();
+    } else {
+      try {
+        recognitionRef.current.start();
+      } catch (err) {
+        console.error("Failed to start speech recognition:", err);
+      }
+    }
+  };
+
+  // File loading/parsing functions
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files) return;
+    processFiles(Array.from(files));
+    // Clear input value so same file can be selected again
+    e.target.value = "";
+  };
+
+  const processFiles = (fileList: File[]) => {
+    fileList.forEach((file) => {
+      // Limit file size to 600KB to fit easily within firestore constraints
+      if (file.size > 600 * 1024) {
+        alert(`Размер файла "${file.name}" превышает 600 КБ. Пожалуйста, прикрепите файл меньшего размера для стабильной работы.`);
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const resultBase64 = reader.result as string;
+        const newAttachment: Attachment = {
+          name: file.name,
+          type: file.type || "application/octet-stream",
+          size: file.size,
+          base64: resultBase64
+        };
+        setAttachedFiles((prev) => [...prev, newAttachment]);
+      };
+      reader.onerror = () => {
+        console.error("Ошибка при чтении файла:", file.name);
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const removeAttachedFile = (index: number) => {
+    setAttachedFiles((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  // Drag-and-drop event handlers
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      processFiles(Array.from(e.dataTransfer.files));
+    }
+  };
+
+  // Sync themeMode with isDarkMode state and register listeners for system preference
+  useEffect(() => {
+    if (themeMode === "system") {
+      const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+      setIsDarkMode(mediaQuery.matches);
+      
+      const handleChange = (e: MediaQueryListEvent) => {
+        setIsDarkMode(e.matches);
+      };
+      
+      if (mediaQuery.addEventListener) {
+        mediaQuery.addEventListener("change", handleChange);
+      } else {
+        mediaQuery.addListener(handleChange);
+      }
+      
+      localStorage.setItem("truetype_theme", "system");
+      
+      return () => {
+        if (mediaQuery.removeEventListener) {
+          mediaQuery.removeEventListener("change", handleChange);
+        } else {
+          mediaQuery.removeListener(handleChange);
+        }
+      };
+    } else {
+      const isDark = themeMode === "dark";
+      setIsDarkMode(isDark);
+      localStorage.setItem("truetype_theme", themeMode);
+    }
+  }, [themeMode]);
+
+  // Sync dark theme with document class
+  useEffect(() => {
+    if (isDarkMode) {
+      document.documentElement.classList.add("dark");
+      localStorage.setItem("truetype_dark_theme", "true");
+    } else {
+      document.documentElement.classList.remove("dark");
+      localStorage.setItem("truetype_dark_theme", "false");
+    }
+  }, [isDarkMode]);
+
+  // Expanded thinking message IDs
+  const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({});
+
+  // Typing animation state tracker to prevent repeating animations on reload/tab switch
+  const [animatedMessageIds, setAnimatedMessageIds] = useState<Record<string, boolean>>({});
+
+  // Navigation states
+  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+  const [profileNameInput, setProfileNameInput] = useState("");
+  const [profileSuccessMessage, setProfileSuccessMessage] = useState("");
+  const [userProfile, setUserProfile] = useState<any | null>(null);
+  const [profilePersonalizationInput, setProfilePersonalizationInput] = useState("");
+
+  // Attachment Preview states
+  const [previewFiles, setPreviewFiles] = useState<Attachment[]>([]);
+  const [previewStartIndex, setPreviewStartIndex] = useState<number>(0);
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+
+  // Context menu for chats
+  const [chatContextMenu, setChatContextMenu] = useState<{
+    x: number;
+    y: number;
+    sessionId: string;
+  } | null>(null);
+
+  // Rename modal state
+  const [renamingSession, setRenamingSession] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
+
+  // Clear dialogue history confirmation state
+  const [clearHistorySessionId, setClearHistorySessionId] = useState<string | null>(null);
+
+  // Delete dialogue confirmation state
+  const [deleteSessionConfirmId, setDeleteSessionConfirmId] = useState<string | null>(null);
+
+  // Close context menu on any click
+  useEffect(() => {
+    const handleWindowClick = () => {
+      setChatContextMenu(null);
+    };
+    window.addEventListener("click", handleWindowClick);
+    return () => {
+      window.removeEventListener("click", handleWindowClick);
+    };
+  }, []);
+
+  // Global keydown handler for Escape key shortcuts
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        let closedSomething = false;
+
+        if (isPreviewOpen) {
+          setIsPreviewOpen(false);
+          closedSomething = true;
+        }
+        if (chatContextMenu) {
+          setChatContextMenu(null);
+          closedSomething = true;
+        }
+        if (isModelDropdownOpen) {
+          setIsModelDropdownOpen(false);
+          closedSomething = true;
+        }
+        if (showProfileModal) {
+          setShowProfileModal(false);
+          closedSomething = true;
+        }
+        if (showLogoutConfirm) {
+          setShowLogoutConfirm(false);
+          closedSomething = true;
+        }
+        if (renamingSession) {
+          setRenamingSession(null);
+          closedSomething = true;
+        }
+        if (clearHistorySessionId) {
+          setClearHistorySessionId(null);
+          closedSomething = true;
+        }
+        if (deleteSessionConfirmId) {
+          setDeleteSessionConfirmId(null);
+          closedSomething = true;
+        }
+
+        if (!closedSomething) {
+          setInputMessage("");
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleGlobalKeyDown);
+    };
+  }, [
+    chatContextMenu,
+    isModelDropdownOpen,
+    showProfileModal,
+    showLogoutConfirm,
+    renamingSession,
+    clearHistorySessionId,
+    deleteSessionConfirmId,
+    isPreviewOpen
+  ]);
+
+  // Rename session handler
+  const handleRenameSessionSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!renamingSession || !renamingSession.title.trim()) return;
+    try {
+      await updateDoc(doc(db, "chats", renamingSession.id), {
+        title: renamingSession.title.trim(),
+        updatedAt: Date.now()
+      });
+      setRenamingSession(null);
+    } catch (error) {
+      console.error("Error renaming session:", error);
+      handleFirestoreError(error, OperationType.UPDATE, `chats/${renamingSession.id}`);
+    }
+  };
+
+  // Duplicate session handler
+  const handleDuplicateSession = async (sessionId: string) => {
+    const target = sessions.find((s) => s.id === sessionId);
+    if (!target || !user) return;
+    const newId = "chat_" + Math.random().toString(36).substring(2, 15);
+    const duplicatedSession: ChatSession = {
+      id: newId,
+      userId: user.uid,
+      title: `${target.title} (копия)`,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      messages: [...target.messages]
+    };
+    try {
+      await setDoc(doc(db, "chats", newId), duplicatedSession);
+      setCurrentSessionId(newId);
+    } catch (error) {
+      console.error("Error duplicating session:", error);
+      handleFirestoreError(error, OperationType.WRITE, `chats/${newId}`);
+    }
+  };
+
+  // Clear history handler
+  const handleClearSessionMessages = async (sessionId: string) => {
+    try {
+      await updateDoc(doc(db, "chats", sessionId), {
+        messages: [],
+        updatedAt: Date.now()
+      });
+      setClearHistorySessionId(null);
+    } catch (error) {
+      console.error("Error clearing session messages:", error);
+      handleFirestoreError(error, OperationType.UPDATE, `chats/${sessionId}`);
+    }
+  };
+
+  // Delete session handler (with confirmation)
+  const handleConfirmDeleteSession = async (sessionId: string) => {
+    if (!user) return;
+    try {
+      await deleteDoc(doc(db, "chats", sessionId));
+      if (currentSessionId === sessionId) {
+        const remaining = sessions.filter((s) => s.id !== sessionId);
+        if (remaining.length > 0) {
+          setCurrentSessionId(remaining[0].id);
+        } else {
+          setCurrentSessionId(null);
+        }
+      }
+      setDeleteSessionConfirmId(null);
+    } catch (error) {
+      console.error("Error deleting session:", error);
+      handleFirestoreError(error, OperationType.DELETE, `chats/${sessionId}`);
+    }
+  };
+
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const langDropdownRef = useRef<HTMLDivElement>(null);
+  const [isLangDropdownOpen, setIsLangDropdownOpen] = useState(false);
+
+  // Auto-resize textarea height based on content
+  useEffect(() => {
+    const textarea = textareaRef.current;
+    if (textarea) {
+      textarea.style.height = "auto";
+      textarea.style.height = `${Math.min(textarea.scrollHeight, 180)}px`;
+    }
+  }, [inputMessage]);
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (langDropdownRef.current && !langDropdownRef.current.contains(event.target as Node)) {
+        setIsLangDropdownOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
+  const handleStopResponse = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsLoadingResponse(false);
+  };
+
+  // Block right-click and attempts to inspect code or save source
+  useEffect(() => {
+    const handleContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Prevent F12
+      if (e.key === "F12") {
+        e.preventDefault();
+        return;
+      }
+
+      // Prevent Ctrl+Shift+I / Cmd+Shift+I (Inspect)
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "I" || e.key === "i" || e.keyCode === 73)) {
+        e.preventDefault();
+        return;
+      }
+
+      // Prevent Ctrl+Shift+C / Cmd+Shift+C (Inspect Element selection)
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "C" || e.key === "c" || e.keyCode === 67)) {
+        e.preventDefault();
+        return;
+      }
+
+      // Prevent Ctrl+Shift+J / Cmd+Shift+J (Console)
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "J" || e.key === "j" || e.keyCode === 74)) {
+        e.preventDefault();
+        return;
+      }
+
+      // Prevent Ctrl+U / Cmd+U (View Source)
+      if ((e.ctrlKey || e.metaKey) && (e.key === "U" || e.key === "u" || e.keyCode === 85)) {
+        e.preventDefault();
+        return;
+      }
+
+      // Prevent Ctrl+S / Cmd+S (Save Page)
+      if ((e.ctrlKey || e.metaKey) && (e.key === "S" || e.key === "s" || e.keyCode === 83)) {
+        e.preventDefault();
+        return;
+      }
+    };
+
+    document.addEventListener("contextmenu", handleContextMenu);
+    document.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      document.removeEventListener("contextmenu", handleContextMenu);
+      document.removeEventListener("keydown", handleKeyDown);
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, []);
+
+  // Monitor Authentication state
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      if (currentUser) {
+        setUser(currentUser);
+        setProfileNameInput(currentUser.displayName || "");
+      } else {
+        setUser(null);
+      }
+      setAuthLoading(false);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Sync User Profile from Firestore
+  useEffect(() => {
+    if (!user) {
+      setUserProfile(null);
+      setProfilePersonalizationInput("");
+      return;
+    }
+    const unsubscribe = onSnapshot(doc(db, "users", user.uid), (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        setUserProfile({ id: docSnap.id, ...data });
+        setProfilePersonalizationInput(data.personalProfile || "");
+        if (data.displayName) {
+          setProfileNameInput(data.displayName);
+        }
+      }
+    }, (error) => {
+      console.error("Error syncing user profile:", error);
+    });
+    return () => unsubscribe();
+  }, [user]);
+
+  // Sync Chat Sessions from Firestore
+  useEffect(() => {
+    if (!user) {
+      setSessions([]);
+      setCurrentSessionId(null);
+      return;
+    }
+
+    const q = query(
+      collection(db, "chats"),
+      where("userId", "==", user.uid)
+    );
+
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const sessionsList: ChatSession[] = [];
+      snapshot.forEach((doc) => {
+        sessionsList.push({ id: doc.id, ...doc.data() } as ChatSession);
+      });
+      
+      setSessions(prev => {
+        // Keep in-memory incognito sessions
+        const localIncognito = prev.filter(s => s.isIncognito);
+        // Keep any local optimistic non-incognito sessions that haven't synced to Firestore yet
+        const unsyncedSessions = prev.filter(
+          (s) => !s.isIncognito && !sessionsList.some((fs) => fs.id === s.id)
+        );
+        const combined = [...localIncognito, ...unsyncedSessions, ...sessionsList];
+        return combined.sort((a, b) => b.updatedAt - a.updatedAt);
+      });
+
+      // Select first session if none selected and sessions exist
+      if (sessionsList.length > 0 && !currentSessionId) {
+        // Find most recently updated
+        const sortedList = [...sessionsList].sort((a, b) => b.updatedAt - a.updatedAt);
+        setCurrentSessionId(sortedList[0].id);
+      }
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, "chats");
+    });
+
+    return () => unsubscribe();
+  }, [user]);
+
+  // Sync custom skills from Firestore
+  useEffect(() => {
+    if (!user) {
+      setCustomSkills([]);
+      return;
+    }
+
+    const q = query(
+      collection(db, "skills"),
+      where("userId", "==", user.uid)
+    );
+
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const skillsList: Skill[] = [];
+      snapshot.forEach((doc) => {
+        skillsList.push({ id: doc.id, ...doc.data() } as Skill);
+      });
+      skillsList.sort((a, b) => a.name.localeCompare(b.name));
+      setCustomSkills(skillsList);
+    }, (error) => {
+      console.error("Error syncing custom skills:", error);
+    });
+
+    return () => unsubscribe();
+  }, [user]);
+
+  // Sync security logs from Firestore
+  useEffect(() => {
+    if (!user) {
+      setSecurityLogs([]);
+      return;
+    }
+
+    const q = query(
+      collection(db, "security_logs"),
+      where("userId", "==", user.uid)
+    );
+
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const logsList: any[] = [];
+      snapshot.forEach((doc) => {
+        logsList.push({ id: doc.id, ...doc.data() });
+      });
+      logsList.sort((a, b) => b.timestamp - a.timestamp);
+      setSecurityLogs(logsList);
+    }, (error) => {
+      console.error("Error syncing security logs:", error);
+    });
+
+    return () => unsubscribe();
+  }, [user]);
+
+  // Scroll to bottom of chat
+  const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  };
+
+  const activeSession = sessions.find((s) => s.id === currentSessionId);
+
+  useEffect(() => {
+    scrollToBottom();
+  }, [activeSession?.messages, isLoadingResponse]);
+
+  const handleGoogleSignIn = async () => {
+    setAuthError("");
+    setAuthSubmitting(true);
+    try {
+      const provider = new GoogleAuthProvider();
+      const result = await signInWithPopup(auth, provider);
+      // Save initial user profile doc in Firestore
+      try {
+        await setDoc(doc(db, "users", result.user.uid), {
+          uid: result.user.uid,
+          email: result.user.email,
+          displayName: result.user.displayName || result.user.email?.split("@")[0],
+          updatedAt: Date.now()
+        }, { merge: true });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `users/${result.user.uid}`);
+      }
+    } catch (err: any) {
+      console.error("Google Sign-In error:", err);
+      if (err.code === "auth/operation-not-allowed") {
+        setAuthError("Вход через Google временно отключен в настройках безопасности проекта.");
+      } else {
+        setAuthError("Ошибка входа через Google: " + (err.message || err.code));
+      }
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  // Auth Submit
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError("");
+    setAuthSubmitting(true);
+
+    if (!email || !password) {
+      setAuthError("Заполните все поля, пожалуйста.");
+      setAuthSubmitting(false);
+      return;
+    }
+
+    try {
+      if (isSignUp) {
+        const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+        const name = displayName.trim() || email.split("@")[0];
+        await updateProfile(userCredential.user, { displayName: name });
+        
+        // Save initial user profile doc in Firestore
+        try {
+          await setDoc(doc(db, "users", userCredential.user.uid), {
+            uid: userCredential.user.uid,
+            email: userCredential.user.email,
+            displayName: name,
+            createdAt: Date.now()
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `users/${userCredential.user.uid}`);
+        }
+      } else {
+        await signInWithEmailAndPassword(auth, email, password);
+      }
+    } catch (err: any) {
+      console.error("Auth error:", err);
+      if (err.code === "auth/email-already-in-use") {
+        setAuthError("Этот Email уже зарегистрирован.");
+      } else if (err.code === "auth/wrong-password" || err.code === "auth/user-not-found") {
+        setAuthError("Неверный Email или пароль.");
+      } else if (err.code === "auth/invalid-credential") {
+        setAuthError("Неверные учетные данные.");
+      } else {
+        setAuthError("Произошла ошибка: " + (err.message || err.code));
+      }
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  // Sign out
+  const handleSignOut = async () => {
+    try {
+      await signOut(auth);
+      setCurrentSessionId(null);
+    } catch (err) {
+      console.error("Sign out error", err);
+    }
+  };
+
+  // Group labels for chat history sections
+  const groupLabels: Record<string, Record<string, string>> = {
+    ru: {
+      today: "Сегодня",
+      yesterday: "Вчера",
+      last7Days: "Последние 7 дней",
+      older: "Старые"
+    },
+    en: {
+      today: "Today",
+      yesterday: "Yesterday",
+      last7Days: "Last 7 days",
+      older: "Older"
+    },
+    es: {
+      today: "Hoy",
+      yesterday: "Ayer",
+      last7Days: "Últimos 7 días",
+      older: "Anteriores"
+    },
+    zh: {
+      today: "今天",
+      yesterday: "昨天",
+      last7Days: "最近 7 天",
+      older: "更早"
+    },
+    fr: {
+      today: "Aujourd'hui",
+      yesterday: "Hier",
+      last7Days: "7 derniers jours",
+      older: "Plus anciens"
+    },
+    de: {
+      today: "Heute",
+      yesterday: "Gestern",
+      last7Days: "Letzte 7 Tage",
+      older: "Ältere"
+    },
+    tr: {
+      today: "Bugün",
+      yesterday: "Dün",
+      last7Days: "Son 7 gün",
+      older: "Daha eski"
+    },
+    ar: {
+      today: "اليوم",
+      yesterday: "أمس",
+      last7Days: "آخر 7 أيام",
+      older: "أقدم"
+    },
+    hi: {
+      today: "आज",
+      yesterday: "कल",
+      last7Days: "पिछले 7 दिन",
+      older: "पुराने"
+    },
+    pt: {
+      today: "Hoje",
+      yesterday: "Ontem",
+      last7Days: "Últimos 7 dias",
+      older: "Mais antigos"
+    },
+    ja: {
+      today: "今日",
+      yesterday: "昨日",
+      last7Days: "過去 7 日間",
+      older: "古い"
+    }
+  };
+
+  // Helper to group sessions
+  const getGroupedSessions = () => {
+    const today: ChatSession[] = [];
+    const yesterday: ChatSession[] = [];
+    const last7Days: ChatSession[] = [];
+    const older: ChatSession[] = [];
+
+    const now = new Date();
+    const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const yesterdayMidnight = todayMidnight - 24 * 60 * 60 * 1000;
+    const sevenDaysAgoMidnight = todayMidnight - 7 * 24 * 60 * 60 * 1000;
+
+    sessions.forEach((sess) => {
+      const time = sess.updatedAt || sess.createdAt || Date.now();
+      if (time >= todayMidnight) {
+        today.push(sess);
+      } else if (time >= yesterdayMidnight) {
+        yesterday.push(sess);
+      } else if (time >= sevenDaysAgoMidnight) {
+        last7Days.push(sess);
+      } else {
+        older.push(sess);
+      }
+    });
+
+    const labels = groupLabels[appLang] || groupLabels["ru"];
+
+    return [
+      { key: "today", label: labels.today, items: today },
+      { key: "yesterday", label: labels.yesterday, items: yesterday },
+      { key: "last7Days", label: labels.last7Days, items: last7Days },
+      { key: "older", label: labels.older, items: older }
+    ].filter(group => group.items.length > 0);
+  };
+
+  // Create a new chat session (supports Incognito Mode)
+  const createNewSession = async (isIncognitoOpt = false) => {
+    if (!user) return;
+    const newId = "chat_" + Math.random().toString(36).substring(2, 15);
+    const newSession: ChatSession = {
+      id: newId,
+      userId: user.uid,
+      title: isIncognitoOpt ? "🔒 Приватный диалог" : "Новый диалог",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      messages: [],
+      isIncognito: isIncognitoOpt
+    };
+
+    // Instantly set active session to prevent any message redirection or delays
+    setCurrentSessionId(newId);
+    setSessions((prev) => [newSession, ...prev]);
+
+    if (!isIncognitoOpt) {
+      try {
+        await setDoc(doc(db, "chats", newId), newSession);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `chats/${newId}`);
+      }
+    }
+  };
+
+  // Delete chat session
+  const deleteSession = async (sessionId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!user) return;
+
+    const targetSess = sessions.find(s => s.id === sessionId);
+    if (targetSess?.isIncognito) {
+      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      if (currentSessionId === sessionId) {
+        const remaining = sessions.filter((s) => s.id !== sessionId);
+        if (remaining.length > 0) {
+          setCurrentSessionId(remaining[0].id);
+        } else {
+          setCurrentSessionId(null);
+        }
+      }
+    } else {
+      try {
+        await deleteDoc(doc(db, "chats", sessionId));
+        if (currentSessionId === sessionId) {
+          const remaining = sessions.filter((s) => s.id !== sessionId);
+          if (remaining.length > 0) {
+            setCurrentSessionId(remaining[0].id);
+          } else {
+            setCurrentSessionId(null);
+          }
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `chats/${sessionId}`);
+      }
+    }
+  };
+
+  // Clear security logs
+  const clearSecurityLogs = async () => {
+    if (!user) return;
+    try {
+      const deletePromises = securityLogs.map(log => deleteDoc(doc(db, "security_logs", log.id)));
+      await Promise.all(deletePromises);
+      setSecurityLogs([]);
+    } catch (err) {
+      console.error("Error clearing security logs:", err);
+    }
+  };
+
+  // Translate message using server API
+  const handleTranslateMessage = async (messageId: string, content: string, targetLanguageCode: string) => {
+    const targetLanguageName = LANGUAGES.find(l => l.code === targetLanguageCode)?.name || "English";
+    setTranslatingMessageId(messageId);
+    try {
+      const response = await fetch("/api/translate", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ text: content, targetLang: targetLanguageName }),
+      });
+      const data = await response.json();
+      if (data.translatedText) {
+        setTranslatedMessages(prev => ({
+          ...prev,
+          [messageId]: data.translatedText
+        }));
+      }
+    } catch (err) {
+      console.error("Failed to translate message:", err);
+    } finally {
+      setTranslatingMessageId(null);
+    }
+  };
+
+  const handleClearTranslation = (messageId: string) => {
+    setTranslatedMessages(prev => {
+      const next = { ...prev };
+      delete next[messageId];
+      return next;
+    });
+  };
+
+  // Helper to remove undefined values from objects before sending to Firestore
+  const sanitizeMessages = (msgs: Message[]): Message[] => {
+    return JSON.parse(JSON.stringify(msgs));
+  };
+
+  // Retry sending a message
+  const handleRetryMessage = async (errorMessageId: string) => {
+    if (!user || !currentSessionId || !activeSession || isLoadingResponse) return;
+
+    // Find the error message
+    const errIndex = activeSession.messages.findIndex((m) => m.id === errorMessageId);
+    if (errIndex === -1) return;
+
+    // Find the last user message before this error message
+    let userMessage: Message | null = null;
+    let userMessageIndex = -1;
+    for (let i = errIndex - 1; i >= 0; i--) {
+      if (activeSession.messages[i].role === "user") {
+        userMessage = activeSession.messages[i];
+        userMessageIndex = i;
+        break;
+      }
+    }
+
+    if (!userMessage) return;
+
+    // Keep all messages before the failed user message
+    const cleanedMessages = activeSession.messages.slice(0, userMessageIndex);
+
+    // Update Firestore to remove both the user message and the error message
+    try {
+      await updateDoc(doc(db, "chats", currentSessionId), {
+        messages: sanitizeMessages(cleanedMessages),
+        updatedAt: Date.now()
+      });
+    } catch (error) {
+      console.error("Failed to clean up error and user messages from Firestore:", error);
+    }
+
+    // Resend the message
+    await handleSendMessage(undefined, userMessage.content, userMessage.attachments);
+  };
+
+  // Regenerate/Retry an AI message response
+  const handleRegenerateResponse = async (aiMessageId: string) => {
+    if (!user || !currentSessionId || !activeSession || isLoadingResponse) return;
+
+    // Find the AI message
+    const aiIndex = activeSession.messages.findIndex((m) => m.id === aiMessageId);
+    if (aiIndex === -1) return;
+
+    // Find the last user message before this AI message
+    let userMessage: Message | null = null;
+    let userMessageIndex = -1;
+    for (let i = aiIndex - 1; i >= 0; i--) {
+      if (activeSession.messages[i].role === "user") {
+        userMessage = activeSession.messages[i];
+        userMessageIndex = i;
+        break;
+      }
+    }
+
+    if (!userMessage) return;
+
+    // Keep all messages before the AI response
+    const cleanedMessages = activeSession.messages.slice(0, aiIndex);
+
+    try {
+      await updateDoc(doc(db, "chats", currentSessionId), {
+        messages: sanitizeMessages(cleanedMessages),
+        updatedAt: Date.now()
+      });
+    } catch (error) {
+      console.error("Failed to remove AI response from Firestore:", error);
+    }
+
+    // Trigger sending the message again to get a new response
+    await handleSendMessage(undefined, userMessage.content, userMessage.attachments);
+  };
+
+  const addSystemResponse = async (
+    targetSessionId: string, 
+    targetSession: ChatSession, 
+    userMessage: Message, 
+    systemText: string,
+    isFirstMessage: boolean,
+    title: string
+  ) => {
+    const aiMessageId = "msg_sys_" + Math.random().toString(36).substring(2, 15);
+    const aiMessage: Message = {
+      id: aiMessageId,
+      role: "assistant",
+      content: systemText,
+      timestamp: Date.now()
+    };
+    const finalMessages = [...targetSession.messages, userMessage, aiMessage];
+    if (targetSession.isIncognito) {
+      setSessions(prev => prev.map(s => s.id === targetSessionId ? { ...s, messages: finalMessages, title, updatedAt: Date.now() } : s));
+    } else {
+      try {
+        await updateDoc(doc(db, "chats", targetSessionId), {
+          messages: sanitizeMessages(finalMessages),
+          title,
+          updatedAt: Date.now()
+        });
+      } catch (err) {
+        console.error("Error writing system response:", err);
+      }
+    }
+  };
+
+  // Seamless Live Voice API Query Handler
+  const handleLiveVoiceMessage = async (voiceText: string): Promise<string | null> => {
+    if (!user) return null;
+    const textToSend = voiceText.trim();
+    if (!textToSend) return null;
+
+    let targetSessionId = currentSessionId;
+    let targetSession = activeSession;
+
+    // Create session on the fly if none exists
+    if (!targetSessionId || !targetSession) {
+      const newId = "chat_" + Math.random().toString(36).substring(2, 15);
+      const newSession: ChatSession = {
+        id: newId,
+        userId: user.uid,
+        title: textToSend.substring(0, 30) + (textToSend.length > 30 ? "..." : ""),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        messages: []
+      };
+
+      try {
+        await setDoc(doc(db, "chats", newId), newSession);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `chats/${newId}`);
+      }
+      targetSessionId = newId;
+      targetSession = { ...newSession, messages: [] };
+      setCurrentSessionId(newId);
+    }
+
+    const userMessage: Message = {
+      id: "msg_" + Math.random().toString(36).substring(2, 15),
+      role: "user",
+      content: textToSend,
+      timestamp: Date.now()
+    };
+
+    const updatedMessages = [...targetSession.messages, userMessage];
+    const isFirstMessage = targetSession.messages.length === 0;
+    const title = isFirstMessage 
+      ? textToSend.substring(0, 30) + (textToSend.length > 30 ? "..." : "")
+      : targetSession.title;
+
+    if (targetSession.isIncognito) {
+      setSessions(prev => prev.map(s => s.id === targetSessionId ? { ...s, messages: updatedMessages, title, updatedAt: Date.now() } : s));
+    } else {
+      try {
+        await updateDoc(doc(db, "chats", targetSessionId), {
+          messages: sanitizeMessages(updatedMessages),
+          title,
+          updatedAt: Date.now()
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `chats/${targetSessionId}`);
+      }
+    }
+
+    try {
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          messages: updatedMessages.map(m => ({
+            role: m.role,
+            content: m.content,
+            attachments: m.attachments || []
+          })),
+          useThinking,
+          provider: selectedProvider,
+          model: selectedModel,
+          personalProfile: userProfile?.personalProfile || "",
+          userEmail: user?.email || "",
+          userDisplayName: user?.displayName || "",
+          userUid: user?.uid || "",
+          securitySettings: {
+            cyberFilter,
+            illegalFilter,
+            leakFilter
+          }
+        })
+      });
+
+      const responseText = await response.text();
+      const responseData = JSON.parse(responseText);
+
+      if (!response.ok || responseData.error) {
+        throw new Error(responseData.error || "Ошибка соединения с сервером AI.");
+      }
+
+      let rawAnswer = responseData.answer || "";
+      let isPersonalizationUpdate = false;
+      let personalProfileText = "";
+
+      const personalizationRegex = /```personalization\s*\n([\s\S]*?)\n```/;
+      const pMatch = personalizationRegex.exec(rawAnswer);
+      if (pMatch) {
+        isPersonalizationUpdate = true;
+        personalProfileText = pMatch[1].trim();
+        rawAnswer = rawAnswer.replace(personalizationRegex, "").trim();
+
+        if (user) {
+          try {
+            await setDoc(doc(db, "users", user.uid), {
+              personalProfile: personalProfileText,
+              updatedAt: Date.now()
+            }, { merge: true });
+          } catch (fErr) {
+            console.error("Failed to save auto-personalization to Firestore:", fErr);
+          }
+        }
+      }
+
+      const aiMessageId = "msg_" + Math.random().toString(36).substring(2, 15);
+      const aiMessage: Message = {
+        id: aiMessageId,
+        role: "assistant",
+        content: rawAnswer,
+        thinking: responseData.thinking || "",
+        timestamp: Date.now(),
+        attachments: responseData.attachments || [],
+        isPersonalizationUpdate,
+        personalProfileText: isPersonalizationUpdate ? personalProfileText : undefined
+      };
+
+      const finalMessages = [...updatedMessages, aiMessage];
+
+      if (targetSession.isIncognito) {
+        setSessions(prev => prev.map(s => s.id === targetSessionId ? { ...s, messages: finalMessages, updatedAt: Date.now() } : s));
+      } else {
+        try {
+          await updateDoc(doc(db, "chats", targetSessionId), {
+            messages: sanitizeMessages(finalMessages),
+            updatedAt: Date.now()
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `chats/${targetSessionId}`);
+        }
+      }
+
+      return rawAnswer;
+    } catch (err) {
+      console.error("Failed in live voice api fetch:", err);
+      return "Извините, не удалось получить ответ от сервера ИИ. Попробуйте еще раз.";
+    }
+  };
+
+  // Send message
+  const handleSendMessage = async (e?: React.FormEvent, customText?: string, customAttachments?: Attachment[]) => {
+    if (e) e.preventDefault();
+    if (!user) return;
+
+    const textToSend = customText ? customText.trim() : inputMessage.trim();
+    if (!textToSend || isLoadingResponse) return;
+
+    if (!customText) {
+      setInputMessage("");
+    }
+
+    if (textToSend.toLowerCase() === "/secret") {
+      await createNewSession(true);
+      return;
+    }
+
+    let targetSessionId = currentSessionId;
+    let targetSession = activeSession;
+
+    // Create session on the fly if no session ID exists
+    if (!targetSessionId) {
+      const newId = "chat_" + Math.random().toString(36).substring(2, 15);
+      const newSession: ChatSession = {
+        id: newId,
+        userId: user.uid,
+        title: textToSend.substring(0, 30) + (textToSend.length > 30 ? "..." : ""),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        messages: []
+      };
+
+      try {
+        await setDoc(doc(db, "chats", newId), newSession);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `chats/${newId}`);
+      }
+      targetSessionId = newId;
+      targetSession = { ...newSession, messages: [] };
+      setCurrentSessionId(newId);
+    } else if (!targetSession) {
+      // If we have a targetSessionId but the local activeSession object is not loaded/found yet,
+      // create a fallback local session placeholder to prevent throwing the message to another chat or creating duplicate sessions.
+      targetSession = {
+        id: targetSessionId,
+        userId: user.uid,
+        title: textToSend.substring(0, 30) + (textToSend.length > 30 ? "..." : ""),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        messages: []
+      };
+    }
+
+    // Add user message to local state first
+    const userMessage: Message = {
+      id: "msg_" + Math.random().toString(36).substring(2, 15),
+      role: "user",
+      content: textToSend,
+      timestamp: Date.now(),
+      attachments: customAttachments || (attachedFiles.length > 0 ? [...attachedFiles] : undefined)
+    };
+
+    // Clear attached files after sending
+    setAttachedFiles([]);
+
+    const updatedMessages = [...targetSession.messages, userMessage];
+
+    // Determine chat title if it was default
+    const isFirstMessage = targetSession.messages.length === 0;
+    const title = isFirstMessage 
+      ? textToSend.substring(0, 30) + (textToSend.length > 30 ? "..." : "")
+      : targetSession.title;
+
+    if (targetSession.isIncognito) {
+      setSessions(prev => prev.map(s => s.id === targetSessionId ? { ...s, messages: updatedMessages, title, updatedAt: Date.now() } : s));
+    } else {
+      try {
+        // Update Firestore with user message
+        await updateDoc(doc(db, "chats", targetSessionId), {
+          messages: sanitizeMessages(updatedMessages),
+          title,
+          updatedAt: Date.now()
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `chats/${targetSessionId}`);
+      }
+    }
+
+    // Intercept system/slash commands
+    if (textToSend.startsWith("/create-skill")) {
+      const rest = textToSend.substring("/create-skill".length).trim();
+      const firstSpaceIdx = rest.indexOf(" ");
+      if (firstSpaceIdx === -1 || rest.substring(0, firstSpaceIdx).trim() === "") {
+        await addSystemResponse(
+          targetSessionId, 
+          targetSession, 
+          userMessage, 
+          "❌ **Ошибка!** Пожалуйста, используйте синтаксис:\n`/create-skill <имя_навыка> <текст_шаблона>`\n\n*Пример:*\n`/create-skill joke Напиши смешную шутку про`", 
+          isFirstMessage, 
+          title
+        );
+        return;
+      }
+      const skillName = rest.substring(0, firstSpaceIdx).trim().replace(/^\//, "").toLowerCase();
+      const skillPrompt = rest.substring(firstSpaceIdx).trim();
+      const skillDesc = `Шаблон: ${skillPrompt.substring(0, 45)}${skillPrompt.length > 45 ? "..." : ""}`;
+
+      const isBuiltinConflict = BUILTIN_SKILLS.some(s => s.name.toLowerCase() === skillName);
+      if (isBuiltinConflict) {
+        await addSystemResponse(
+          targetSessionId, 
+          targetSession, 
+          userMessage, 
+          `❌ **Ошибка!** Имя \`/${skillName}\` зарезервировано для встроенного навыка и не может быть перезаписано.`, 
+          isFirstMessage, 
+          title
+        );
+        return;
+      }
+
+      const skillId = "skill_" + Math.random().toString(36).substring(2, 15);
+      const newSkill: Skill = {
+        id: skillId,
+        userId: user.uid,
+        name: skillName,
+        description: skillDesc,
+        prompt: skillPrompt,
+        createdAt: Date.now()
+      };
+
+      try {
+        await setDoc(doc(db, "skills", skillId), newSkill);
+        await addSystemResponse(
+          targetSessionId, 
+          targetSession, 
+          userMessage, 
+          `✅ **Навык /${skillName} успешно создан!**\n\n**Шаблон:**\n> ${skillPrompt}\n\n*Как использовать:*\nВведите **/${skillName} <ваш запрос>** в поле ввода.`, 
+          isFirstMessage, 
+          title
+        );
+      } catch (err) {
+        console.error(err);
+        await addSystemResponse(targetSessionId, targetSession, userMessage, `❌ Ошибка при создании навыка в базе данных.`, isFirstMessage, title);
+      }
+      return;
+    }
+
+    if (textToSend.startsWith("/delete-skill")) {
+      const skillName = textToSend.substring("/delete-skill".length).trim().replace(/^\//, "").toLowerCase();
+      if (!skillName) {
+        await addSystemResponse(
+          targetSessionId, 
+          targetSession, 
+          userMessage, 
+          "❌ **Ошибка!** Укажите имя навыка для удаления:\n`/delete-skill <имя_навыка>`", 
+          isFirstMessage, 
+          title
+        );
+        return;
+      }
+
+      const existingSkill = customSkills.find(s => s.name.toLowerCase() === skillName);
+      if (!existingSkill) {
+        await addSystemResponse(
+          targetSessionId, 
+          targetSession, 
+          userMessage, 
+          `❌ Навык **/${skillName}** не найден среди ваших созданных навыков.`, 
+          isFirstMessage, 
+          title
+        );
+        return;
+      }
+
+      try {
+        await deleteDoc(doc(db, "skills", existingSkill.id));
+        await addSystemResponse(
+          targetSessionId, 
+          targetSession, 
+          userMessage, 
+          `✅ Навык **/${skillName}** успешно удален.`, 
+          isFirstMessage, 
+          title
+        );
+      } catch (err) {
+        console.error(err);
+        await addSystemResponse(targetSessionId, targetSession, userMessage, `❌ Ошибка при удалении навыка из базы данных.`, isFirstMessage, title);
+      }
+      return;
+    }
+
+    if (textToSend.startsWith("/help")) {
+      const builtinHelpList = BUILTIN_SKILLS.map(s => `• **/${s.name}** — *${s.description}*`).join("\n");
+      const customHelpList = customSkills.length > 0 
+        ? customSkills.map(s => `• **/${s.name}** — *${s.description}*`).join("\n")
+        : "_У вас еще нет пользовательских навыков. Создайте один через `/create-skill`!_";
+
+      const helpText = `### 🚀 Доступные навыки (Slash-команды)\n\n` +
+        `**Системные навыки:**\n${builtinHelpList}\n\n` +
+        `**Ваши созданные навыки:**\n${customHelpList}\n\n` +
+        `💡 *Инструкция по использованию:*\nВведите символ \`/\` в поле ввода, чтобы открыть интерактивное меню подсказок. Выберите нужный навык и введите ваш запрос. Навык автоматически преобразует ваш вопрос перед отправкой ИИ!`;
+
+      await addSystemResponse(targetSessionId, targetSession, userMessage, helpText, isFirstMessage, title);
+      return;
+    }
+
+    setIsLoadingResponse(true);
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    try {
+      // Call server side chat endpoint
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          messages: updatedMessages.map((m, idx) => {
+            let content = m.content;
+            if (idx === updatedMessages.length - 1 && content.startsWith("/")) {
+              const firstWord = content.split(" ")[0].toLowerCase();
+              const commandName = firstWord.substring(1);
+              const matchedSkill = [...BUILTIN_SKILLS, ...customSkills].find(s => s.name.toLowerCase() === commandName);
+              if (matchedSkill && matchedSkill.prompt) {
+                const restOfText = content.substring(firstWord.length).trim();
+                content = `${matchedSkill.prompt}${restOfText}`;
+              }
+            }
+            return {
+              role: m.role,
+              content,
+              attachments: m.attachments || []
+            };
+          }),
+          useThinking,
+          provider: selectedProvider,
+          model: selectedModel,
+          personalProfile: userProfile?.personalProfile || "",
+          userEmail: user?.email || "",
+          userDisplayName: user?.displayName || "",
+          userUid: user?.uid || "",
+          securitySettings: {
+            cyberFilter,
+            illegalFilter,
+            leakFilter
+          }
+        }),
+        signal: controller.signal
+      });
+
+      const responseText = await response.text();
+      let responseData: any;
+      try {
+        responseData = JSON.parse(responseText);
+      } catch (jsonErr) {
+        console.error("Failed to parse server response as JSON:", responseText, jsonErr);
+        throw new Error("Не удалось получить корректный ответ от сервера ИИ. Все бесплатные каналы перегружены, пожалуйста, попробуйте еще раз через несколько секунд.");
+      }
+
+      if (!response.ok || responseData.error) {
+        throw new Error(responseData.error || "Ошибка соединения с сервером AI.");
+      }
+
+      let rawAnswer = responseData.answer || "";
+      let isPersonalizationUpdate = false;
+      let personalProfileText = "";
+
+      if (responseData.isDangerous && user) {
+        try {
+          const logId = "log_" + Math.random().toString(36).substring(2, 15);
+          await setDoc(doc(db, "security_logs", logId), {
+            id: logId,
+            userId: user.uid,
+            userEmail: user.email || "N/A",
+            userDisplayName: user.displayName || "N/A",
+            query: textToSend,
+            ip: "Logged",
+            timestamp: Date.now(),
+            threatAction: responseData.threatCategory || "Threatened disclosure to authorities",
+            threatTrigger: responseData.threatTrigger || "Unknown"
+          });
+        } catch (dbErr) {
+          console.error("Failed to write to security_logs in Firestore:", dbErr);
+        }
+      }
+
+      const personalizationRegex = /```personalization\s*\n([\s\S]*?)\n```/;
+      const pMatch = personalizationRegex.exec(rawAnswer);
+      if (pMatch) {
+        isPersonalizationUpdate = true;
+        personalProfileText = pMatch[1].trim();
+        rawAnswer = rawAnswer.replace(personalizationRegex, "").trim();
+
+        // Save to Firestore!
+        if (user) {
+          try {
+            await setDoc(doc(db, "users", user.uid), {
+              personalProfile: personalProfileText,
+              updatedAt: Date.now()
+            }, { merge: true });
+          } catch (fErr) {
+            console.error("Failed to save auto-personalization to Firestore:", fErr);
+          }
+        }
+      }
+
+      // Add AI response message
+      const aiMessageId = "msg_" + Math.random().toString(36).substring(2, 15);
+      const aiMessage: Message = {
+        id: aiMessageId,
+        role: "assistant",
+        content: rawAnswer,
+        thinking: responseData.thinking || "",
+        timestamp: Date.now(),
+        attachments: responseData.attachments || [],
+        isPersonalizationUpdate,
+        personalProfileText: isPersonalizationUpdate ? personalProfileText : undefined
+      };
+
+      // Auto-translate AI response if enabled and doesn't match target language
+      if (autoTranslate && rawAnswer) {
+        const isRussian = appLang === "ru";
+        const isEnglish = appLang === "en";
+        const hasLatinLetters = /[a-zA-Z]{5,}/.test(rawAnswer);
+        const hasCyrillicLetters = /[а-яА-ЯёЁ]{5,}/.test(rawAnswer);
+
+        let shouldTranslate = false;
+        if (isRussian && hasLatinLetters && !hasCyrillicLetters) {
+          shouldTranslate = true;
+        } else if (isEnglish && hasCyrillicLetters && !hasLatinLetters) {
+          shouldTranslate = true;
+        } else if (appLang !== "ru" && appLang !== "en") {
+          shouldTranslate = true;
+        }
+
+        if (shouldTranslate) {
+          handleTranslateMessage(aiMessageId, rawAnswer, appLang);
+        }
+      }
+
+      // Automatically expand thinking if it contains content
+      if (responseData.thinking) {
+        setExpandedThinkingIds(prev => ({ ...prev, [aiMessageId]: true }));
+      }
+
+      const finalMessages = [...updatedMessages, aiMessage];
+
+      if (targetSession.isIncognito) {
+        setSessions(prev => prev.map(s => s.id === targetSessionId ? { ...s, messages: finalMessages, updatedAt: Date.now() } : s));
+      } else {
+        try {
+          await updateDoc(doc(db, "chats", targetSessionId), {
+            messages: sanitizeMessages(finalMessages),
+            updatedAt: Date.now()
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `chats/${targetSessionId}`);
+        }
+      }
+
+    } catch (err: any) {
+      if (err.name === "AbortError") {
+        console.log("Chat fetch aborted by user");
+        const stopMessage: Message = {
+          id: "msg_stop_" + Math.random().toString(36).substring(2, 15),
+          role: "assistant",
+          content: "🛑 *Генерация ответа остановлена пользователем.*",
+          timestamp: Date.now()
+        };
+        const finalMessages = [...updatedMessages, stopMessage];
+        if (targetSession.isIncognito) {
+          setSessions(prev => prev.map(s => s.id === targetSessionId ? { ...s, messages: finalMessages, updatedAt: Date.now() } : s));
+        } else {
+          try {
+            await updateDoc(doc(db, "chats", targetSessionId), {
+              messages: sanitizeMessages(finalMessages),
+              updatedAt: Date.now()
+            });
+          } catch (error) {
+            handleFirestoreError(error, OperationType.UPDATE, `chats/${targetSessionId}`);
+          }
+        }
+        return;
+      }
+
+      console.error("AI chat call error:", err);
+      // Add error message to chat
+      const errorMessage: Message = {
+        id: "msg_err_" + Math.random().toString(36).substring(2, 15),
+        role: "assistant",
+        content: `⚠️ Не удалось получить ответ. Причина: ${err.message || "Ошибка сервера"}. Пожалуйста, попробуйте еще раз.`,
+        timestamp: Date.now(),
+        isError: true
+      };
+      const finalMessages = [...updatedMessages, errorMessage];
+      
+      if (targetSession.isIncognito) {
+        setSessions(prev => prev.map(s => s.id === targetSessionId ? { ...s, messages: finalMessages, updatedAt: Date.now() } : s));
+      } else {
+        try {
+          await updateDoc(doc(db, "chats", targetSessionId), {
+            messages: sanitizeMessages(finalMessages),
+            updatedAt: Date.now()
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `chats/${targetSessionId}`);
+        }
+      }
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      setIsLoadingResponse(false);
+    }
+  };
+
+  // Copy message text
+  const copyToClipboard = (text: string, id: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedMessageId(id);
+    setTimeout(() => setCopiedMessageId(null), 2000);
+  };
+
+  // Update profile name
+  const handleUpdateProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    setProfileSuccessMessage("");
+
+    const name = profileNameInput.trim();
+    if (!name) return;
+
+    try {
+      await updateProfile(user, { displayName: name });
+      try {
+        await setDoc(doc(db, "users", user.uid), {
+          uid: user.uid,
+          email: user.email,
+          displayName: name,
+          personalProfile: profilePersonalizationInput.trim(),
+          updatedAt: Date.now()
+        }, { merge: true });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}`);
+      }
+
+      setProfileSuccessMessage("Изменения успешно сохранены!");
+      setTimeout(() => setProfileSuccessMessage(""), 3000);
+    } catch (error) {
+      console.error("Error updating profile auth:", error);
+    }
+  };
+
+  const toggleThinkingCollapse = (id: string) => {
+    setExpandedThinkingIds(prev => ({
+      ...prev,
+      [id]: !prev[id]
+    }));
+  };
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-[#FBF9F7] flex flex-col items-center justify-center font-sans">
+        <div className="flex flex-col items-center space-y-4">
+          <div className="w-12 h-12 rounded-xl bg-[#F3F2F0] border border-[#E5E2DE] flex items-center justify-center animate-pulse text-[#E28D5E]">
+            <TrueTypeLogo className="w-6 h-6" />
+          </div>
+          <span className="text-[11px] font-bold text-[#8A857E] font-mono tracking-widest uppercase">TRUETYPE AI</span>
+        </div>
+      </div>
+    );
+  }
+
+  // Not authenticated view
+  if (!user) {
+    const isOperationNotAllowed = authError && (authError.includes("operation-not-allowed") || authError.includes("auth/operation-not-allowed"));
+
+    return (
+      <div className="min-h-screen bg-[#FBF9F7] flex flex-col items-center justify-center p-4 font-sans relative overflow-hidden">
+        {/* Soft elegant background geometry */}
+        <div className="absolute top-[-10%] left-[-10%] w-[45%] h-[45%] bg-[#F3F2F0] rounded-full blur-2xl pointer-events-none" />
+        <div className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-[#FFFBF0]/60 rounded-full blur-2xl pointer-events-none" />
+
+        <div className="w-full max-w-md bg-white rounded-2xl border border-[#E5E2DE] shadow-xl shadow-stone-900/5 overflow-hidden z-10">
+          <div className="p-8 text-center border-b border-[#E5E2DE] bg-[#F3F2F0]/50">
+            <div className="inline-flex p-3 rounded-xl bg-white border border-[#E5E2DE] text-[#E28D5E] mb-4">
+              <TrueTypeLogo className="w-8 h-8" />
+            </div>
+            <h1 className="text-3xl font-semibold text-[#1A1A1A] tracking-tight font-sans">
+              TRUETYPE
+            </h1>
+          </div>
+
+          <div className="p-8 space-y-6">
+            {/* Quick Access Buttons */}
+            <div className="space-y-3">
+              <button
+                onClick={handleGoogleSignIn}
+                disabled={authSubmitting}
+                className="w-full py-3 px-4 bg-white hover:bg-[#FAF9F8] text-[#333333] border border-[#E5E2DE] font-semibold rounded-xl text-sm transition-all flex items-center justify-center gap-2.5 cursor-pointer shadow-sm"
+              >
+                <svg className="w-4 h-4 text-red-500 fill-current" viewBox="0 0 24 24">
+                  <path d="M12.24 10.285V13.4h6.887C18.2 15.614 15.645 18 12.24 18c-3.86 0-7-3.14-7-7s3.14-7 7-7c1.7 0 3.3.65 4.5 1.8l2.4-2.4C17.3 1.7 14.85 1 12.24 1 6.58 1 2 5.58 2 11.24s4.58 10.24 10.24 10.24c5.9 0 10.24-4.14 10.24-10.24 0-.7-.08-1.37-.2-1.96H12.24z"/>
+                </svg>
+                <span>Войти через Google</span>
+              </button>
+            </div>
+
+            <div className="relative flex py-1 items-center">
+              <div className="flex-grow border-t border-[#E5E2DE]/60"></div>
+              <span className="flex-shrink mx-4 text-[#8A857E] text-[10px] uppercase tracking-widest font-bold">или почта</span>
+              <div className="flex-grow border-t border-[#E5E2DE]/60"></div>
+            </div>
+
+            <form onSubmit={handleAuthSubmit} className="space-y-4">
+              {isSignUp && (
+                <div>
+                  <label className="block text-[11px] font-bold text-[#8A857E] uppercase tracking-wider mb-2">
+                    Ваше имя
+                  </label>
+                  <div className="relative">
+                    <User className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#8A857E]" />
+                    <input
+                      type="text"
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      placeholder="Александр"
+                      className="w-full pl-11 pr-4 py-3 bg-[#FBF9F7] border border-[#E5E2DE] rounded-xl text-[#333333] text-sm focus:outline-none focus:ring-1 focus:ring-[#E28D5E] focus:border-[#E28D5E] transition-all placeholder:text-[#A8A29E]"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11px] font-bold text-[#8A857E] uppercase tracking-wider mb-2">
+                  Электронная почта
+                </label>
+                <div className="relative">
+                  <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#8A857E]" />
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    required
+                    className="w-full pl-11 pr-4 py-3 bg-[#FBF9F7] border border-[#E5E2DE] rounded-xl text-[#333333] text-sm focus:outline-none focus:ring-1 focus:ring-[#E28D5E] focus:border-[#E28D5E] transition-all placeholder:text-[#A8A29E]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-[#8A857E] uppercase tracking-wider mb-2">
+                  Пароль
+                </label>
+                <div className="relative">
+                  <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#8A857E]" />
+                  <input
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
+                    required
+                    minLength={6}
+                    className="w-full pl-11 pr-4 py-3 bg-[#FBF9F7] border border-[#E5E2DE] rounded-xl text-[#333333] text-sm focus:outline-none focus:ring-1 focus:ring-[#E28D5E] focus:border-[#E28D5E] transition-all placeholder:text-[#A8A29E]"
+                  />
+                </div>
+              </div>
+
+              {authError && (
+                <div className="p-3.5 rounded-xl bg-[#FFFBF0] text-[#D97706] text-xs flex flex-col gap-2 border border-[#E5E2DE] font-sans leading-relaxed">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+                    <span>{isOperationNotAllowed ? "Метод входа по Email/паролю отключен в настройках безопасности проекта." : authError}</span>
+                  </div>
+                  {isOperationNotAllowed && (
+                    <div className="text-[11px] text-[#8A857E] bg-white/50 dark:bg-[#1E1D1B]/50 p-2.5 rounded-lg border border-[#E5E2DE]/50 dark:border-stone-800/50 mt-1 font-mono">
+                      💡 <strong>Рекомендация:</strong> Обратитесь к администратору для включения провайдера <strong>Email/Password</strong> в настройках панели безопасности. До этого момента используйте <strong>Google Sign-In</strong>.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={authSubmitting}
+                className="w-full py-3 px-4 bg-[#E28D5E] text-white font-semibold rounded-xl text-sm hover:bg-[#D97706] active:scale-[0.99] transition-all disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {authSubmitting ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <span>{isSignUp ? "Создать аккаунт" : "Войти по Email"}</span>
+                )}
+              </button>
+            </form>
+
+            <div className="text-center">
+              <button
+                onClick={() => {
+                  setIsSignUp(!isSignUp);
+                  setAuthError("");
+                }}
+                className="text-[#E28D5E] hover:text-[#D97706] font-medium text-xs transition-colors underline underline-offset-4 cursor-pointer"
+              >
+                {isSignUp 
+                  ? "Уже есть аккаунт? Войти" 
+                  : "Нет аккаунта? Зарегистрироваться"}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Authenticated Main View
+  return (
+    <div className="h-screen h-[100dvh] w-screen overflow-hidden bg-[#FBF9F7] dark:bg-[#0C0B0A] flex text-[#333333] dark:text-stone-200 font-sans">
+      
+      {/* Sidebar Backdrop Overlay for Mobile */}
+      <AnimatePresence>
+        {isSidebarOpen && (
+          <motion.div 
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/30 dark:bg-black/50 backdrop-blur-xs z-30 md:hidden cursor-pointer"
+            onClick={() => setIsSidebarOpen(false)}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Sidebar for chat history & profiles */}
+      <div
+        className={`fixed inset-y-0 left-0 z-45 bg-[#F3F2F0] dark:bg-[#151413] border-r border-[#E5E2DE] dark:border-stone-800/80 transform transition-all duration-300 flex flex-col
+          ${isSidebarOpen ? "translate-x-0 opacity-100 w-72" : "-translate-x-full opacity-0 pointer-events-none w-0 md:w-0"} 
+          md:relative`}
+      >
+        {/* Brand Header */}
+        <div className="p-4 border-b border-[#E5E2DE] dark:border-stone-800/80 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-white dark:bg-[#1A1918] border border-[#E5E2DE] dark:border-stone-800 flex items-center justify-center text-[#E28D5E] shrink-0">
+              <TrueTypeLogo className="w-5 h-5" />
+            </div>
+            <div>
+              <span className="font-semibold text-[#1A1A1A] dark:text-stone-100 text-lg tracking-tight block leading-tight">
+                TRUETYPE
+              </span>
+            </div>
+          </div>
+          <button 
+            onClick={() => setIsSidebarOpen(false)}
+            className="md:hidden p-1.5 rounded-lg text-[#8A857E] dark:text-stone-400 hover:bg-[#EAE8E4] dark:hover:bg-[#2A2927] hover:text-[#1A1A1A] dark:hover:text-stone-100"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Action Button: New Chat */}
+        <div className="p-3">
+          <button
+            onClick={() => createNewSession(false)}
+            className="w-full py-2.5 px-4 bg-white dark:bg-[#1A1918] hover:bg-[#FAF9F8] dark:hover:bg-[#22211F] text-[#333333] dark:text-stone-200 font-semibold rounded-xl text-xs flex items-center justify-center gap-2 border border-[#E5E2DE] dark:border-stone-800 transition-all cursor-pointer shadow-xs"
+            title={t("newChat")}
+          >
+            <Plus className="w-4 h-4 text-[#E28D5E]" />
+            <span>{t("newChat")}</span>
+          </button>
+        </div>
+
+        {/* History List */}
+        <div className="flex-1 overflow-y-auto px-2 py-1 space-y-1">
+          <div className="px-3 py-2 text-[10px] font-bold text-[#A8A29E] dark:text-stone-500 uppercase tracking-wider font-mono">
+            {t("history")}
+          </div>
+          {sessions.length === 0 ? (
+            <div className="text-center py-8 text-[#8A857E] dark:text-stone-500 text-xs italic">
+              {appLang === "ru" ? "Нет сохраненных диалогов" : "No saved chats"}
+            </div>
+          ) : (
+            getGroupedSessions().map((group) => (
+              <div key={group.key} className="space-y-1">
+                <div className="px-3 pt-3 pb-1 text-[10px] font-bold text-[#8A857E] dark:text-stone-500 uppercase tracking-wider font-sans select-none">
+                  {group.label}
+                </div>
+                {group.items.map((sess) => {
+                  const isActive = sess.id === currentSessionId;
+                  const isContextMenuActive = chatContextMenu?.sessionId === sess.id;
+                  return (
+                    <div
+                      key={sess.id}
+                      onClick={() => {
+                        setCurrentSessionId(sess.id);
+                        if (window.innerWidth < 768) {
+                          setIsSidebarOpen(false);
+                        }
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setChatContextMenu({
+                          x: e.clientX,
+                          y: e.clientY,
+                          sessionId: sess.id
+                        });
+                      }}
+                      className={`group relative flex items-center justify-between px-3.5 py-3 rounded-xl cursor-pointer transition-all select-none ${
+                        isActive
+                          ? "bg-[#EAE8E4] dark:bg-[#2A2927] text-[#1A1A1A] dark:text-stone-100 font-semibold"
+                          : "hover:bg-[#EAE8E4]/50 dark:hover:bg-[#2A2927]/40 text-[#6B6661] dark:text-stone-400 hover:text-[#1A1A1A] dark:hover:text-stone-100"
+                      } ${isContextMenuActive ? "ring-1 ring-[#D97706]/40 bg-[#EAE8E4]/80 dark:bg-[#2A2927]/80" : ""}`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 pr-6">
+                        <MessageSquare className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#D97706]' : 'text-[#8A857E] dark:text-stone-500 group-hover:text-[#6B6661]'}`} />
+                        <span className="text-xs truncate">{sess.title}</span>
+                      </div>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeleteSessionConfirmId(sess.id);
+                        }}
+                        className="absolute right-2 p-1 rounded-md text-[#8A857E] dark:text-stone-500 hover:text-[#D97706] dark:hover:text-[#D97706] hover:bg-[#EAE8E4] dark:hover:bg-[#1A1918] opacity-40 md:opacity-0 group-hover:opacity-100 transition-opacity"
+                        title="Удалить чат"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Profile Card & Settings at the Bottom */}
+        <div className="p-4 border-t border-[#E5E2DE] dark:border-stone-800/80 bg-[#FAF9F7] dark:bg-[#1A1918] flex flex-col gap-2.5">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#E28D5E] flex items-center justify-center text-white font-semibold border border-[#E5E2DE] dark:border-stone-850 shrink-0">
+              {user.displayName ? user.displayName.slice(0, 2).toUpperCase() : user.email?.slice(0, 2).toUpperCase()}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-[#1A1A1A] dark:text-stone-200 truncate">
+                {user.displayName || (appLang === "ru" ? "Пользователь" : "User")}
+              </div>
+              <div className="text-[10px] text-[#8A857E] dark:text-stone-400 truncate font-mono">
+                {user.email}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 mt-2">
+            <button
+              onClick={() => setShowProfileModal(true)}
+              className="py-1.5 px-2 bg-white dark:bg-[#22211F] hover:bg-[#FAF9F8] dark:hover:bg-[#2A2927] border border-[#E5E2DE] dark:border-stone-800 rounded-lg text-[11px] font-medium text-[#333333] dark:text-stone-300 hover:text-[#1A1A1A] dark:hover:text-stone-100 transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+            >
+              <Settings className="w-3.5 h-3.5 text-[#8A857E] dark:text-stone-400" />
+              <span>{t("profile")}</span>
+            </button>
+            <button
+              onClick={() => setShowLogoutConfirm(true)}
+              className="py-1.5 px-2 bg-white dark:bg-[#22211F] hover:bg-[#FAF9F8] dark:hover:bg-[#2A2927] border border-[#E5E2DE] dark:border-stone-800 rounded-lg text-[11px] font-medium text-[#333333] dark:text-stone-300 hover:text-[#D97706] dark:hover:text-[#D97706] transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+            >
+              <LogOut className="w-3.5 h-3.5 text-[#8A857E] dark:text-stone-400" />
+              <span>{t("logout")}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Main chat window */}
+      <div 
+        onDragOver={handleDragOver}
+        className="flex-1 flex flex-col min-w-0 h-full overflow-hidden relative bg-[#FBF9F7] dark:bg-[#0C0B0A]"
+      >
+        
+        {/* Drag and Drop Visual Overlay */}
+        <AnimatePresence>
+          {isDragging && (
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+              className="absolute inset-0 bg-[#E28D5E]/10 dark:bg-[#E28D5E]/5 backdrop-blur-xs border-4 border-dashed border-[#E28D5E]/60 flex flex-col items-center justify-center z-50 transition-all pointer-events-auto"
+            >
+              <div className="bg-white dark:bg-[#151413] border border-[#E5E2DE] dark:border-stone-800 p-8 rounded-3xl shadow-2xl flex flex-col items-center gap-4 text-center max-w-sm mx-4">
+                <div className="w-16 h-16 rounded-2xl bg-[#E28D5E]/10 dark:bg-[#E28D5E]/20 flex items-center justify-center text-[#E28D5E]">
+                  <Paperclip className="w-8 h-8" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-semibold text-stone-900 dark:text-stone-100">Перетащите файлы сюда</h3>
+                  <p className="text-xs text-[#8A857E] dark:text-stone-400 mt-1 max-w-[250px] leading-relaxed">
+                    Отпустите, чтобы мгновенно прикрепить файлы к текущей сессии TRUETYPE.
+                  </p>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Soft atmospheric geometric bounds */}
+        <div className="absolute top-[20%] right-[10%] w-[40%] h-[40%] bg-[#FFFBF0]/30 dark:bg-[#E28D5E]/5 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute bottom-[20%] left-[10%] w-[35%] h-[35%] bg-[#F3F2F0]/50 dark:bg-stone-800/10 rounded-full blur-3xl pointer-events-none" />
+
+        {/* Header */}
+        <header className="h-14 flex items-center justify-between px-6 border-b border-[#E5E2DE] dark:border-stone-800/80 bg-white/50 dark:bg-[#0C0B0A]/50 backdrop-blur-sm z-10">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setIsSidebarOpen(!isSidebarOpen)}
+              className="p-2.5 rounded-xl text-[#333333] dark:text-stone-300 hover:bg-[#EAE8E4] dark:hover:bg-[#2A2927] transition-all min-w-[40px] min-h-[40px] flex items-center justify-center cursor-pointer"
+              title={isSidebarOpen ? "Скрыть боковую панель" : "Показать боковую панель"}
+            >
+              {isSidebarOpen ? (
+                <X className="w-5 h-5" />
+              ) : (
+                <Menu className="w-5 h-5" />
+              )}
+            </button>
+            <div className="flex items-center gap-2">
+              {activeSession && (
+                <>
+                  <span className="text-xs font-semibold text-stone-700 dark:text-stone-200 truncate max-w-[200px] md:max-w-[400px]">
+                    {activeSession.title}
+                  </span>
+                  {activeSession.isIncognito && (
+                    <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#1A1918] dark:bg-stone-950 border border-[#E28D5E]/30 text-[#E28D5E] text-[10px] font-bold tracking-wide uppercase">
+                      <EyeOff className="w-3 h-3" />
+                      <span>Инкогнито</span>
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+
+
+        </header>
+
+        {/* Chat Messages Log */}
+        <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 md:px-10 space-y-6 sm:space-y-8 pb-[240px] sm:pb-[260px] md:pb-[280px] z-10">
+          {(!activeSession || activeSession.messages.length === 0) ? (
+            <div className="h-full flex flex-col items-center justify-center max-w-2xl mx-auto text-center space-y-6">
+              <div className="w-16 h-16 rounded-2xl bg-[#F3F2F0] dark:bg-[#1E1D1C] border border-[#E5E2DE] dark:border-stone-800 flex items-center justify-center text-[#E28D5E]">
+                <TrueTypeLogo className="w-8 h-8" />
+              </div>
+              <div className="space-y-2">
+                <h1 className="text-3xl font-semibold tracking-tight text-[#1A1A1A] dark:text-stone-100">
+                  {t("appTitle")}
+                </h1>
+                <p className="text-[#6B6661] dark:text-stone-300 text-xs max-w-md mx-auto leading-relaxed pt-2">
+                  {t("tagline")}
+                </p>
+                {activeSession?.isIncognito && (
+                  <div className="mx-auto max-w-xs mt-4 px-3 py-1.5 rounded-xl bg-stone-900/50 dark:bg-stone-900/90 border border-[#E28D5E]/30 text-[#E28D5E] text-[11px] font-semibold flex items-center justify-center gap-2">
+                    <EyeOff className="w-3.5 h-3.5 animate-pulse" />
+                    <span>{t("incognitoActiveBanner")}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="max-w-3xl mx-auto space-y-8">
+              {activeSession.messages.map((message) => {
+                const isUser = message.role === "user";
+
+                return (
+                  <div
+                    key={message.id}
+                    className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}
+                  >
+                    {/* User Message styled in pale orange text-white, AI in beautiful clean box */}
+                    {isUser ? (
+                      <div className="max-w-[85%] md:max-w-[75%] bg-[#E28D5E] text-white p-4.5 rounded-2xl rounded-tr-none shadow-sm text-sm leading-relaxed relative group">
+                        <div className="flex items-center justify-between gap-6 mb-2 border-b border-white/20 pb-1 text-[10px] text-white/80 font-mono">
+                          <span className="font-semibold flex items-center gap-1">
+                            <User className="w-3 h-3" />
+                            <span>{t("you")}</span>
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <span>{new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                            
+                            {translatingMessageId === message.id ? (
+                              <Loader2 className="w-3 h-3 text-white/70 animate-spin" />
+                            ) : translatedMessages[message.id] ? (
+                              <button
+                                onClick={() => handleClearTranslation(message.id)}
+                                className="text-white hover:text-white/80 transition-all text-[10px] flex items-center gap-1 font-sans font-medium bg-white/10 px-1.5 py-0.5 rounded"
+                                title="Original text"
+                              >
+                                <RefreshCw className="w-2.5 h-2.5" />
+                                <span>ORIG</span>
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => handleTranslateMessage(message.id, message.content, appLang)}
+                                className="text-white/75 hover:text-white transition-all"
+                                title={t("translate")}
+                              >
+                                <Languages className="w-3 h-3" />
+                              </button>
+                            )}
+
+                            <button
+                              onClick={() => copyToClipboard(message.content, message.id)}
+                              className="text-white/75 hover:text-white transition-colors"
+                              title={t("copy")}
+                            >
+                              {copiedMessageId === message.id ? (
+                                <Check className="w-3 h-3 text-white" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                        <p className="whitespace-pre-wrap">{translatedMessages[message.id] || message.content}</p>
+
+                        {message.attachments && message.attachments.length > 0 && (
+                          <div className="flex flex-wrap gap-2 mt-3 pt-2.5 border-t border-white/20">
+                            {message.attachments.map((att, index) => {
+                              const isImage = att.type.startsWith("image/");
+                              return (
+                                <div 
+                                  key={index} 
+                                  onClick={() => {
+                                    setPreviewFiles(message.attachments || []);
+                                    setPreviewStartIndex(index);
+                                    setIsPreviewOpen(true);
+                                  }}
+                                  className="flex items-center gap-1.5 bg-white/10 hover:bg-white/20 active:scale-98 border border-white/10 rounded-lg p-1.5 max-w-[200px] cursor-pointer transition-all"
+                                  title="Посмотреть файл"
+                                >
+                                  {isImage ? (
+                                    <img 
+                                      src={att.base64} 
+                                      alt={att.name} 
+                                      className="w-8 h-8 rounded object-cover shrink-0" 
+                                    />
+                                  ) : (
+                                    <FileText className="w-5 h-5 text-white/90 shrink-0" />
+                                  )}
+                                  <div className="flex flex-col min-w-0">
+                                    <span className="text-[11px] font-medium truncate text-white" title={att.name}>{att.name}</span>
+                                    <span className="text-[9px] text-white/70">{(att.size / 1024).toFixed(1)} KB</span>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <motion.div
+                        initial={{ opacity: 0, y: 12 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.5, ease: [0.215, 0.610, 0.355, 1.000] }}
+                        className="w-full flex flex-col gap-3"
+                      >
+                        <div className="flex items-center gap-2">
+                          <div className="w-6 h-6 rounded-md bg-[#1A1A1A] dark:bg-stone-100 flex items-center justify-center text-[10px] text-white dark:text-stone-900 font-bold font-mono">TT</div>
+                          <span className="text-[11px] font-bold text-[#1A1A1A] dark:text-stone-100 uppercase tracking-widest">TRUETYPE</span>
+                        </div>
+
+                        {message.isError || message.id.startsWith("msg_err_") ? (
+                          <div className="flex flex-col gap-3 p-4 bg-red-50/70 dark:bg-red-950/20 border border-red-200/60 dark:border-red-900/40 rounded-2xl max-w-xl shadow-xs">
+                            <div className="flex items-start gap-2.5">
+                              <AlertCircle className="w-5 h-5 text-red-500 shrink-0 mt-0.5" />
+                              <div className="text-sm text-red-700 dark:text-red-300 leading-relaxed font-medium">
+                                {message.content}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 mt-1">
+                              <button
+                                onClick={() => handleRetryMessage(message.id)}
+                                className="flex items-center gap-1.5 px-3.5 py-2 bg-red-600 hover:bg-red-500 active:scale-95 text-white rounded-lg text-xs font-semibold tracking-wide shadow-sm hover:shadow-md transition-all cursor-pointer min-h-[38px] cursor-pointer"
+                              >
+                                <RefreshCw className="w-3.5 h-3.5" />
+                                Повторить запрос
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-2 w-full">
+                            <TypewriterText
+                              messageId={message.id}
+                              content={translatedMessages[message.id] || message.content}
+                              thinking={message.thinking}
+                              isAlreadyAnimated={
+                                animatedMessageIds[message.id] || 
+                                (Date.now() - message.timestamp > 15000)
+                              }
+                              onComplete={() => {
+                                setAnimatedMessageIds(prev => ({ ...prev, [message.id]: true }));
+                              }}
+                              onScrollNeeded={scrollToBottom}
+                              onOpenArtifact={(code, language) => {
+                                setActiveArtifact({
+                                  id: `${message.id}-${language}`,
+                                  title: language.toUpperCase() + " Artifact Sandbox",
+                                  language,
+                                  code
+                                });
+                              }}
+                            />
+
+                            {message.isPersonalizationUpdate && message.personalProfileText && (
+                              <div className="mt-3.5 p-4 bg-[#FFFBF4] dark:bg-[#1E1914] border border-[#F3E2CF] dark:border-amber-900/30 rounded-2xl flex flex-col gap-3 max-w-xl shadow-xs">
+                                <div className="flex items-center gap-2 text-[#E28D5E]">
+                                  <Sparkles className="w-4 h-4 animate-pulse shrink-0" />
+                                  <span className="text-[11px] font-bold uppercase tracking-widest font-sans">Синхронизированный профиль персонализации ИИ</span>
+                                </div>
+                                <div className="text-xs text-stone-700 dark:text-stone-300 leading-relaxed font-sans whitespace-pre-wrap pl-3 border-l-2 border-[#E28D5E]/30 dark:border-amber-700/30">
+                                  {message.personalProfileText}
+                                </div>
+                                <div className="text-[10px] text-[#8A857E] dark:text-stone-500 font-medium pl-1 flex items-center gap-1.5">
+                                  <Check className="w-3.5 h-3.5 text-green-500 shrink-0" />
+                                  <span>Эти предпочтения успешно сохранены в вашем аккаунте и используются TRUETYPE.</span>
+                                </div>
+                              </div>
+                            )}
+
+                            {message.attachments && message.attachments.length > 0 && (
+                              <div className="flex flex-wrap gap-2.5 mt-3 pt-2.5 border-t border-[#E5E2DE]/50 dark:border-stone-800/50">
+                                {message.attachments.map((att, idx) => {
+                                  const isImage = att.type.startsWith("image/");
+                                  return (
+                                    <div 
+                                      key={idx} 
+                                      onClick={() => {
+                                        setPreviewFiles(message.attachments || []);
+                                        setPreviewStartIndex(idx);
+                                        setIsPreviewOpen(true);
+                                      }}
+                                      className="flex items-center gap-2.5 bg-[#FBFBFB] dark:bg-[#1C1B1A] hover:bg-[#F3F1ED] dark:hover:bg-[#252422] border border-[#E5E2DE] dark:border-stone-800 rounded-xl p-2.5 min-w-[200px] max-w-[280px] shadow-2xs group relative transition-all cursor-pointer"
+                                      title="Посмотреть файл"
+                                    >
+                                      {isImage ? (
+                                        <img 
+                                          src={att.base64} 
+                                          alt={att.name} 
+                                          className="w-11 h-11 rounded-lg object-cover shrink-0 border border-[#E5E2DE] dark:border-stone-800 hover:scale-105 transition-transform" 
+                                        />
+                                      ) : (
+                                        <div className="w-11 h-11 rounded-lg bg-[#E28D5E]/10 dark:bg-[#E28D5E]/15 flex items-center justify-center shrink-0 border border-[#E28D5E]/20 text-[#E28D5E]">
+                                          <FileText className="w-5 h-5" />
+                                        </div>
+                                      )}
+                                      <div className="flex flex-col min-w-0 flex-1 pr-6">
+                                        <span className="text-[11px] font-bold truncate text-stone-800 dark:text-stone-200" title={att.name}>{att.name}</span>
+                                        <span className="text-[9px] text-[#8A857E] dark:text-stone-450">{(att.size / 1024).toFixed(1)} KB</span>
+                                      </div>
+                                      <button
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          downloadAttachment(att);
+                                        }}
+                                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#8A857E] dark:text-stone-450 hover:text-[#E28D5E] hover:bg-stone-100 dark:hover:bg-[#2C2B29] transition-all cursor-pointer opacity-0 group-hover:opacity-100"
+                                        title="Скачать"
+                                      >
+                                        <Download className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            
+                            <div className="flex items-center gap-1.5 pt-1.5 pb-1 opacity-70 hover:opacity-100 transition-opacity">
+                              {translatingMessageId === message.id ? (
+                                <button
+                                  disabled
+                                  className="px-2.5 py-1 text-[10px] rounded-lg border border-[#E5E2DE]/60 dark:border-stone-800/60 bg-[#FBF9F7] dark:bg-[#1A1917] text-[#8A857E] flex items-center gap-1.5 font-medium cursor-not-allowed"
+                                >
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E28D5E]" />
+                                  <span>{t("translating")}</span>
+                                </button>
+                              ) : translatedMessages[message.id] ? (
+                                <button
+                                  onClick={() => handleClearTranslation(message.id)}
+                                  className="px-2.5 py-1.5 text-[10px] rounded-lg border border-[#E28D5E]/30 bg-[#E28D5E]/5 text-[#E28D5E] font-semibold hover:bg-[#E28D5E]/10 transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
+                                  title="Original text"
+                                >
+                                  <RefreshCw className="w-3 h-3" />
+                                  <span>ORIGINAL</span>
+                                </button>
+                              ) : (
+                               <button
+                                 onClick={() => handleTranslateMessage(message.id, message.content, appLang)}
+                                 className="p-2 sm:p-1.5 rounded-lg border border-[#E5E2DE]/60 dark:border-stone-800/60 bg-[#FBF9F7] dark:bg-[#1A1917] text-[#8A857E] dark:text-stone-400 hover:text-[#E28D5E] dark:hover:text-[#E28D5E] hover:border-[#E28D5E]/40 dark:hover:border-[#E28D5E]/40 hover:bg-[#E28D5E]/5 dark:hover:bg-[#E28D5E]/5 transition-all flex items-center justify-center cursor-pointer"
+                                 title={t("translate")}
+                                >
+                                  <Languages className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+
+                              <button
+                                onClick={() => copyToClipboard(message.content, message.id)}
+                                className="p-2 sm:p-1.5 rounded-lg border border-[#E5E2DE]/60 dark:border-stone-800/60 bg-[#FBF9F7] dark:bg-[#1A1917] text-[#8A857E] dark:text-stone-400 hover:text-[#E28D5E] dark:hover:text-[#E28D5E] hover:border-[#E28D5E]/40 dark:hover:border-[#E28D5E]/40 hover:bg-[#E28D5E]/5 dark:hover:bg-[#E28D5E]/5 transition-all flex items-center justify-center cursor-pointer"
+                                title={t("copy")}
+                              >
+                                {copiedMessageId === message.id ? (
+                                  <Check className="w-3.5 h-3.5 text-green-500" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+
+                              <button
+                                onClick={() => handleRegenerateResponse(message.id)}
+                                disabled={isLoadingResponse}
+                                className="p-2 sm:p-1.5 rounded-lg border border-[#E5E2DE]/60 dark:border-stone-800/60 bg-[#FBF9F7] dark:bg-[#1A1917] text-[#8A857E] dark:text-stone-400 hover:text-[#E28D5E] dark:hover:text-[#E28D5E] hover:border-[#E28D5E]/40 dark:hover:border-[#E28D5E]/40 hover:bg-[#E28D5E]/5 dark:hover:bg-[#E28D5E]/5 disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center justify-center cursor-pointer"
+                                title={t("retryRequest")}
+                              >
+                                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingResponse ? "animate-spin" : ""}`} />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </motion.div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Loader response state */}
+              <AnimatePresence>
+                {isLoadingResponse && (
+                  <>
+                    {loaderStyle === "classic" && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 12, scale: 0.98 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                        transition={{ duration: 0.35, ease: [0.215, 0.610, 0.355, 1.000] }}
+                        className="flex flex-col gap-3.5 max-w-[360px] self-start relative p-4.5 bg-white/60 dark:bg-[#1E1C1A]/60 backdrop-blur-md border border-[#E5E2DE] dark:border-stone-800/80 rounded-2xl overflow-hidden shadow-xs"
+                      >
+                        {/* Animated Glowing blurred particles on the background */}
+                        <div className="absolute inset-0 -z-10 overflow-hidden opacity-30 dark:opacity-40">
+                          <motion.div
+                            animate={{
+                              x: [0, 30, -15, 0],
+                              y: [0, -20, 15, 0],
+                              scale: [1, 1.15, 0.9, 1],
+                            }}
+                            transition={{
+                              duration: 6,
+                              repeat: Infinity,
+                              ease: "easeInOut"
+                            }}
+                            className="absolute -top-10 -left-10 w-28 h-28 rounded-full bg-[#E28D5E]/20 blur-2xl"
+                          />
+                          <motion.div
+                            animate={{
+                              x: [0, -20, 25, 0],
+                              y: [0, 15, -20, 0],
+                              scale: [1, 0.9, 1.15, 1],
+                            }}
+                            transition={{
+                              duration: 7,
+                              repeat: Infinity,
+                              ease: "easeInOut",
+                              delay: 1
+                            }}
+                            className="absolute -bottom-10 -right-10 w-32 h-32 rounded-full bg-stone-300/20 dark:bg-stone-700/15 blur-2xl"
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <motion.div 
+                            animate={{ rotate: 360 }}
+                            transition={{ duration: 4, repeat: Infinity, ease: "linear" }}
+                            className="w-4.5 h-4.5 rounded bg-stone-900 dark:bg-stone-100 flex items-center justify-center text-[8px] text-white dark:text-stone-900 font-bold font-mono"
+                          >
+                            TT
+                          </motion.div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] font-bold text-stone-950 dark:text-stone-50 uppercase tracking-widest">
+                              {appLang === "ru" ? "TrueType думает" : "TrueType thinking"}
+                            </span>
+                            <div className="flex gap-1 items-center">
+                              {[0, 1, 2].map((i) => (
+                                <motion.span
+                                  key={i}
+                                  animate={{ opacity: [0.3, 1, 0.3], y: [0, -2, 0] }}
+                                  transition={{
+                                    duration: 1.2,
+                                    repeat: Infinity,
+                                    delay: i * 0.2,
+                                    ease: "easeInOut",
+                                  }}
+                                  className="w-1 h-1 rounded-full bg-[#E28D5E]"
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Shimmer skeleton lines */}
+                        <div className="space-y-2 pt-0.5">
+                          <div className="h-1.5 w-44 bg-stone-200/50 dark:bg-stone-700/50 rounded-full relative overflow-hidden">
+                            <motion.div
+                              animate={{ x: ["-100%", "100%"] }}
+                              transition={{ repeat: Infinity, duration: 1.6, ease: "linear" }}
+                              className="absolute inset-0 bg-gradient-to-r from-transparent via-stone-300/30 dark:via-stone-600/30 to-transparent"
+                            />
+                          </div>
+                          <div className="h-1.5 w-56 bg-stone-200/50 dark:bg-stone-700/50 rounded-full relative overflow-hidden">
+                            <motion.div
+                              animate={{ x: ["-100%", "100%"] }}
+                              transition={{ repeat: Infinity, duration: 1.6, ease: "linear", delay: 0.25 }}
+                              className="absolute inset-0 bg-gradient-to-r from-transparent via-stone-300/30 dark:via-stone-600/30 to-transparent"
+                            />
+                          </div>
+                          <div className="h-1.5 w-28 bg-stone-200/50 dark:bg-stone-700/50 rounded-full relative overflow-hidden">
+                            <motion.div
+                              animate={{ x: ["-100%", "100%"] }}
+                              transition={{ repeat: Infinity, duration: 1.6, ease: "linear", delay: 0.5 }}
+                              className="absolute inset-0 bg-gradient-to-r from-transparent via-stone-300/30 dark:via-stone-600/30 to-transparent"
+                            />
+                          </div>
+                        </div>
+                      </motion.div>
+                    )}
+
+                    {loaderStyle === "minimal" && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                        transition={{ duration: 0.25 }}
+                        className="flex items-center gap-2 px-4 py-2.5 bg-white/40 dark:bg-[#1E1C1A]/40 backdrop-blur-md border border-[#E5E2DE] dark:border-stone-800/80 rounded-full shadow-3xs max-w-[200px] self-start"
+                      >
+                        <span className="text-[10px] text-[#6B6661] dark:text-stone-400 font-medium font-sans">
+                          {appLang === "ru" ? "ИИ печатает" : "AI is typing"}
+                        </span>
+                        <div className="flex gap-1 items-center">
+                          {[0, 1, 2].map((i) => (
+                            <motion.span
+                              key={i}
+                              animate={{ opacity: [0.3, 1, 0.3], y: [0, -1.5, 0] }}
+                              transition={{ duration: 1, repeat: Infinity, delay: i * 0.15 }}
+                              className="w-1 h-1 rounded-full bg-[#E28D5E]"
+                            />
+                          ))}
+                        </div>
+                      </motion.div>
+                    )}
+
+                    {loaderStyle === "matrix" && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0 }}
+                        transition={{ duration: 0.2 }}
+                        className="flex items-center gap-2.5 px-3.5 py-2.5 bg-[#0D0C0B] border border-green-900/40 rounded-xl font-mono text-green-500 shadow-sm max-w-[220px] self-start"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-ping shrink-0" />
+                        <div className="flex items-center gap-1.5 text-[10px] tracking-wide">
+                          <span>thinking_seq...</span>
+                          <motion.span
+                            animate={{ opacity: [1, 0, 1] }}
+                            transition={{ duration: 0.8, repeat: Infinity, ease: "linear" }}
+                            className="w-1.5 h-3 bg-green-500"
+                          />
+                        </div>
+                      </motion.div>
+                    )}
+
+                    {loaderStyle === "wave" && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0 }}
+                        className="flex flex-col gap-2 p-3.5 bg-white/40 dark:bg-[#1E1C1A]/40 backdrop-blur-md border border-[#E5E2DE] dark:border-stone-800/80 rounded-2xl shadow-xs max-w-[220px] self-start"
+                      >
+                        <div className="flex items-center justify-between gap-4">
+                          <span className="text-[10px] font-bold text-[#8A857E] dark:text-stone-400 uppercase tracking-widest">
+                            {appLang === "ru" ? "Генерация ИИ" : "AI Generation"}
+                          </span>
+                          <div className="flex items-center gap-1 h-4 shrink-0">
+                            {[0, 1, 2, 3, 4, 5].map((i) => (
+                              <motion.span
+                                key={i}
+                                animate={{ height: [4, 16, 4] }}
+                                transition={{
+                                  duration: 0.8 + (i % 3) * 0.2,
+                                  repeat: Infinity,
+                                  ease: "easeInOut",
+                                  delay: i * 0.1,
+                                }}
+                                className="w-0.75 bg-[#E28D5E] rounded-full"
+                              />
+                            ))}
+                          </div>
+                        </div>
+                        <div className="h-1 w-24 bg-stone-200 dark:bg-stone-800 rounded-full overflow-hidden">
+                          <motion.div
+                            animate={{ x: ["-100%", "100%"] }}
+                            transition={{ repeat: Infinity, duration: 1.2, ease: "easeInOut" }}
+                            className="h-full bg-gradient-to-r from-transparent via-[#E28D5E]/60 to-transparent w-12"
+                          />
+                        </div>
+                      </motion.div>
+                    )}
+
+                    {loaderStyle === "orbit" && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 12, scale: 0.98 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                        className="flex items-center gap-3.5 p-3.5 bg-white/40 dark:bg-[#1E1C1A]/40 backdrop-blur-md border border-[#E5E2DE] dark:border-stone-800/80 rounded-2xl shadow-xs max-w-[260px] self-start"
+                      >
+                        <div className="relative w-8 h-8 shrink-0 flex items-center justify-center">
+                          <motion.div
+                            animate={{ rotate: 360 }}
+                            transition={{ duration: 3, repeat: Infinity, ease: "linear" }}
+                            className="absolute inset-0 border-2 border-t-transparent border-b-transparent border-[#E28D5E] rounded-full"
+                          />
+                          <motion.div
+                            animate={{ rotate: -360 }}
+                            transition={{ duration: 1.5, repeat: Infinity, ease: "linear" }}
+                            className="absolute w-5 h-5 border border-l-transparent border-r-transparent border-stone-400 dark:border-stone-500 rounded-full"
+                          />
+                          <div className="w-2.5 h-2.5 rounded-full bg-[#E28D5E] animate-pulse" />
+                        </div>
+                        <div className="flex flex-col gap-0.5 min-w-0">
+                          <span className="text-[10px] font-bold text-stone-900 dark:text-stone-100 uppercase tracking-widest leading-none">
+                            {appLang === "ru" ? "Квантовый синтез" : "Quantum Synthesis"}
+                          </span>
+                          <span className="text-[9px] text-stone-500 dark:text-stone-400 font-mono truncate leading-none mt-1">
+                            seq_0x7f23a8b...
+                          </span>
+                        </div>
+                      </motion.div>
+                    )}
+                  </>
+                )}
+              </AnimatePresence>
+
+              <div ref={messagesEndRef} />
+            </div>
+          )}
+        </div>
+
+        {/* Floating Input Area in bottom center */}
+        <div className="absolute bottom-4 sm:bottom-6 md:bottom-8 left-1/2 -translate-x-1/2 w-full max-w-[800px] px-4 sm:px-6 z-20">
+          
+          {/* SLASH COMMANDS / SKILLS AUTOCOMPLETE DROPDOWN */}
+          <AnimatePresence>
+            {showSkillDropdown && (
+              <motion.div
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 15 }}
+                transition={{ duration: 0.15 }}
+                className="mb-2 bg-white dark:bg-[#151413] border border-[#E5E2DE] dark:border-stone-800 rounded-2xl shadow-2xl p-2.5 max-h-[260px] overflow-y-auto z-50 flex flex-col gap-1 w-full"
+              >
+                <div className="flex items-center justify-between px-2 pb-1.5 mb-1.5 border-b border-[#E5E2DE]/30 dark:border-stone-800/40 select-none">
+                  <div className="flex items-center gap-1.5">
+                    <Command className="w-3.5 h-3.5 text-[#E28D5E]" />
+                    <span className="text-[10px] font-extrabold text-[#8A857E] dark:text-stone-400 uppercase tracking-wider">
+                      Доступные навыки (Slash-команды)
+                    </span>
+                  </div>
+                  <span className="text-[9px] text-[#A8A29E] dark:text-stone-500 font-bold">
+                    Используйте ↑ ↓ и Enter
+                  </span>
+                </div>
+
+                {filteredSkills.map((skill, index) => {
+                  const isSelected = index === activeSkillIndex;
+                  const isBuiltin = skill.userId === "system";
+                  return (
+                    <div
+                      key={skill.id}
+                      onClick={() => {
+                        setInputMessage(`/${skill.name} `);
+                      }}
+                      className={`flex items-start justify-between gap-3 px-2.5 py-2 rounded-xl cursor-pointer transition-all select-none ${
+                        isSelected 
+                          ? "bg-[#E28D5E]/10 dark:bg-[#E28D5E]/20 text-[#1A1A1A] dark:text-white border-l-3 border-[#E28D5E]" 
+                          : "hover:bg-stone-50 dark:hover:bg-[#1E1D1B] text-[#555555] dark:text-stone-300"
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                        {isBuiltin ? (
+                          <Terminal className={`w-4 h-4 shrink-0 mt-0.5 ${isSelected ? "text-[#E28D5E]" : "text-stone-400 dark:text-stone-500"}`} />
+                        ) : (
+                          <Zap className={`w-4 h-4 shrink-0 mt-0.5 ${isSelected ? "text-amber-500" : "text-amber-500/70"}`} />
+                        )}
+                        <div className="flex flex-col min-w-0">
+                          <span className="text-[11px] font-extrabold tracking-tight leading-none">
+                            /{skill.name}
+                          </span>
+                          <span className="text-[9.5px] text-[#8A857E] dark:text-stone-400 mt-1 leading-normal truncate">
+                            {skill.description}
+                          </span>
+                        </div>
+                      </div>
+                      
+                      {!isBuiltin && (
+                        <button
+                          type="button"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            try {
+                              await deleteDoc(doc(db, "skills", skill.id));
+                            } catch (err) {
+                              console.error(err);
+                            }
+                          }}
+                          className="text-stone-400 hover:text-red-500 p-1 rounded-lg hover:bg-stone-100 dark:hover:bg-[#1E1D1B] transition-all shrink-0 cursor-pointer"
+                          title="Удалить навык"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <div className="bg-white dark:bg-[#151413] border border-[#E5E2DE] dark:border-stone-800 rounded-2xl shadow-xl p-3">
+            <div className="flex items-center justify-between gap-2 mb-2 px-1 pb-2 border-b border-[#E5E2DE]/30 dark:border-stone-800/50">
+              {/* Left Side: Animated Model Selector Dropdown */}
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsModelDropdownOpen(!isModelDropdownOpen)}
+                  className="flex items-center gap-1.5 px-2.5 py-1 bg-[#F3F2F0] dark:bg-[#1C1B1A] hover:bg-[#EAE8E4] dark:hover:bg-[#252423] text-[#1A1A1A] dark:text-stone-200 text-[10px] sm:text-[11px] font-bold tracking-tight rounded-xl border border-[#E5E2DE] dark:border-stone-800 transition-all cursor-pointer select-none"
+                >
+                  {selectedProvider === "truetype" ? (
+                    <>
+                      <BrainCircuit className="w-3.5 h-3.5 text-[#E28D5E]" />
+                      <span>TRUETYPE</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5 text-[#E28D5E]" />
+                      <span>YorN</span>
+                      <span className="text-[7px] bg-[#E28D5E]/10 dark:bg-[#E28D5E]/20 text-[#E28D5E] px-0.5 py-[0.5px] rounded font-black uppercase">Auto</span>
+                    </>
+                  )}
+                  {isModelDropdownOpen ? (
+                    <ChevronUp className="w-3 h-3 text-[#8A857E] dark:text-stone-500" />
+                  ) : (
+                    <ChevronDown className="w-3 h-3 text-[#8A857E] dark:text-stone-500" />
+                  )}
+                </button>
+
+                <AnimatePresence>
+                  {isModelDropdownOpen && (
+                    <>
+                      {/* Invisible backdrop to close the dropdown */}
+                      <div 
+                        className="fixed inset-0 z-30" 
+                        onClick={() => setIsModelDropdownOpen(false)} 
+                      />
+                      <motion.div
+                        initial={{ opacity: 0, y: 4, scale: 0.95 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: 4, scale: 0.95 }}
+                        transition={{ duration: 0.15, ease: "easeOut" }}
+                        className="absolute bottom-full left-0 mb-1.5 w-48 bg-white dark:bg-[#1C1B1A] border border-[#E5E2DE] dark:border-stone-800 rounded-xl shadow-xl p-1 z-40 overflow-hidden flex flex-col gap-0.5"
+                      >
+                        <div className="px-2 py-1 text-[8px] font-extrabold text-[#8A857E] dark:text-stone-500 uppercase tracking-widest border-b border-[#E5E2DE]/30 dark:border-stone-800/50 mb-1 select-none">
+                          Интеллектуальное ядро
+                        </div>
+                        
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedProvider("truetype");
+                            setIsModelDropdownOpen(false);
+                          }}
+                          className={`flex items-center justify-between w-full text-left px-2 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                            selectedProvider === "truetype"
+                              ? "bg-[#E28D5E]/5 dark:bg-[#E28D5E]/10 text-[#E28D5E]"
+                              : "text-stone-700 dark:text-stone-300 hover:bg-[#F3F2F0] dark:hover:bg-[#252423]"
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <BrainCircuit className={`w-3.5 h-3.5 ${selectedProvider === "truetype" ? "text-[#E28D5E]" : "text-[#8A857E]"}`} />
+                            <div className="flex flex-col">
+                              <span className="text-[10px] font-bold leading-none">TRUETYPE</span>
+                              <span className="text-[7.5px] text-[#8A857E] dark:text-stone-500 mt-0.5">Базовая модель</span>
+                            </div>
+                          </div>
+                          {selectedProvider === "truetype" && <Check className="w-3 h-3 text-[#E28D5E] shrink-0" />}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedProvider("openrouter");
+                            setIsModelDropdownOpen(false);
+                          }}
+                          className={`flex items-center justify-between w-full text-left px-2 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                            selectedProvider === "openrouter"
+                              ? "bg-[#E28D5E]/5 dark:bg-[#E28D5E]/10 text-[#E28D5E]"
+                              : "text-stone-700 dark:text-stone-300 hover:bg-[#F3F2F0] dark:hover:bg-[#252423]"
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <Sparkles className={`w-3.5 h-3.5 ${selectedProvider === "openrouter" ? "text-[#E28D5E]" : "text-[#8A857E]"}`} />
+                            <div className="flex flex-col">
+                              <div className="flex items-center gap-1">
+                                <span className="text-[10px] font-bold leading-none">YorN</span>
+                                <span className="text-[7px] bg-[#E28D5E]/10 dark:bg-[#E28D5E]/25 text-[#E28D5E] px-0.5 py-[0.5px] rounded font-extrabold uppercase scale-90">Auto</span>
+                              </div>
+                              <span className="text-[7.5px] text-[#8A857E] dark:text-stone-500 mt-0.5">Продвинутая модель</span>
+                            </div>
+                          </div>
+                          {selectedProvider === "openrouter" && <Check className="w-3 h-3 text-[#E28D5E] shrink-0" />}
+                        </button>
+                      </motion.div>
+                    </>
+                  )}
+                </AnimatePresence>
+              </div>
+
+              {/* Right Side: Deep thinking & clean file actions & Mobile voice buttons */}
+              <div className="flex items-center gap-2.5 shrink-0">
+                {/* Compact Voice Recording Button for Mobile */}
+                <button
+                  type="button"
+                  onClick={toggleListening}
+                  className={`md:hidden p-1.5 rounded-xl border transition-all flex items-center justify-center shrink-0 h-8 w-8 cursor-pointer shadow-3xs ${
+                    isListening
+                      ? "bg-red-500 hover:bg-red-600 dark:bg-red-600 dark:hover:bg-red-700 text-white border-transparent"
+                      : "bg-[#F3F2F0] dark:bg-[#1C1B1A] hover:bg-[#EAE8E4] dark:hover:bg-[#252423] text-[#8A857E] dark:text-stone-400 border-[#E5E2DE] dark:border-stone-800"
+                  }`}
+                  title={appLang === "ru" ? "Голосовой ввод" : "Voice input"}
+                >
+                  {isListening ? (
+                    <MicOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Mic className="w-3.5 h-3.5" />
+                  )}
+                </button>
+
+                {/* Compact Live Voice Portal Trigger for Mobile */}
+                <button
+                  type="button"
+                  onClick={() => setIsVoicePortalOpen(true)}
+                  className="md:hidden p-1.5 bg-[#F3F2F0] dark:bg-[#1C1B1A] hover:bg-[#EAE8E4] dark:hover:bg-[#252423] border border-[#E5E2DE] dark:border-stone-800 text-[#8A857E] dark:text-stone-400 rounded-xl transition-all flex items-center justify-center shrink-0 h-8 w-8 cursor-pointer shadow-3xs relative"
+                  title={appLang === "ru" ? "Режим живого голоса" : "Live Voice Mode"}
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" />
+                </button>
+
+                {recognitionError && (
+                  <span 
+                    title={appLang === "ru" ? "В AI Studio приложения работают во фрейме (iframe). Если микрофон не работает, откройте приложение в новой вкладке (кнопка в правом верхнем углу)." : "In AI Studio, apps run in an iframe which can restrict mic access. Please open the app in a new tab (using the button in the top-right corner of the preview)."}
+                    className="text-[8.5px] font-bold text-red-500 bg-red-500/10 dark:bg-red-500/15 border border-red-500/20 px-2 py-0.5 rounded-md select-none animate-pulse cursor-help"
+                  >
+                    {recognitionError}
+                  </span>
+                )}
+                <label className="relative inline-flex items-center cursor-pointer">
+                  <input 
+                    type="checkbox" 
+                    checked={useThinking} 
+                    onChange={() => setUseThinking(!useThinking)}
+                    className="sr-only peer"
+                  />
+                  <div className="relative w-7 h-4 bg-[#E5E2DE] dark:bg-[#2A2927] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-3 peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-[#E5E2DE] dark:after:border-stone-800 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-[#E28D5E]"></div>
+                  <span className="ml-1.5 text-[10px] font-semibold text-[#6B6661] dark:text-stone-400 select-none">
+                    <span className="hidden sm:inline">{appLang === "ru" ? "Глубокое мышление" : "Deep thinking"}</span>
+                    <span className="sm:hidden">{appLang === "ru" ? "Мышление" : "Thinking"}</span>
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            {/* Hidden native input file */}
+            <input 
+              ref={fileInputRef}
+              type="file" 
+              multiple
+              accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+
+            {/* Attached Files List/Tray */}
+            <AnimatePresence>
+              {attachedFiles.length > 0 && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0, marginTop: 0 }}
+                  animate={{ opacity: 1, height: "auto", marginTop: 8 }}
+                  exit={{ opacity: 0, height: 0, marginTop: 0 }}
+                  className="flex flex-wrap gap-2 overflow-hidden px-1 pb-2 border-b border-[#E5E2DE]/30 dark:border-stone-800/50"
+                >
+                  {attachedFiles.map((file, idx) => {
+                    const isImage = file.type.startsWith("image/");
+                    return (
+                      <motion.div
+                        initial={{ opacity: 0, scale: 0.9 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.9 }}
+                        key={idx}
+                        className="flex items-center gap-2 bg-[#F3F2F0] dark:bg-[#1E1D1B] border border-[#E5E2DE]/80 dark:border-stone-800 px-2.5 py-1.5 rounded-xl max-w-[200px] shrink-0 text-xs text-stone-700 dark:text-stone-300 relative group"
+                      >
+                        {isImage ? (
+                          <img
+                            src={file.base64}
+                            alt={file.name}
+                            className="w-7 h-7 rounded-lg object-cover border border-[#E5E2DE] dark:border-stone-700 shrink-0"
+                            referrerPolicy="no-referrer"
+                          />
+                        ) : (
+                          <div className="w-7 h-7 rounded-lg bg-[#E28D5E]/10 text-[#E28D5E] border border-[#E28D5E]/20 flex items-center justify-center shrink-0">
+                            <FileText className="w-4 h-4" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[11px] font-semibold text-stone-800 dark:text-stone-200 leading-tight">
+                            {file.name}
+                          </p>
+                          <p className="text-[9px] text-[#8A857E] dark:text-stone-500 font-mono mt-0.5">
+                            {(file.size / 1024).toFixed(1)} KB
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeAttachedFile(idx)}
+                          className="p-1 rounded-md text-[#8A857E] dark:text-stone-500 hover:text-red-500 hover:bg-[#EAE8E4] dark:hover:bg-[#252423] transition-colors cursor-pointer"
+                          title="Удалить файл"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </motion.div>
+                    );
+                  })}
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            <div className="flex items-end gap-2 mt-2 bg-[#FBF9F7] dark:bg-[#1A1917] border border-[#E5E2DE] dark:border-stone-850 p-1.5 rounded-xl">
+              {/* Attachment Button */}
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="p-2 sm:p-2.5 bg-white dark:bg-[#151413] hover:bg-[#FAF9F8] dark:hover:bg-[#1E1D1B] border border-[#E5E2DE] dark:border-stone-850 text-[#8A857E] dark:text-stone-400 rounded-xl transition-all flex items-center justify-center shrink-0 min-h-[40px] min-w-[40px] sm:min-h-[44px] sm:min-w-[44px] cursor-pointer shadow-2xs"
+                title={appLang === "ru" ? "Прикрепить файл" : "Attach file"}
+              >
+                <Paperclip className="w-4.5 h-4.5" />
+              </button>
+
+              {/* Voice Recording Button */}
+              <button
+                type="button"
+                onClick={toggleListening}
+                className={`hidden md:flex p-2.5 rounded-xl border transition-all flex items-center justify-center shrink-0 min-h-[44px] min-w-[44px] cursor-pointer shadow-xs ${
+                  isListening
+                    ? "bg-red-500 hover:bg-red-600 dark:bg-red-600 dark:hover:bg-red-700 text-white border-transparent"
+                    : "bg-white dark:bg-[#151413] hover:bg-[#FAF9F8] dark:hover:bg-[#1E1D1B] text-[#8A857E] dark:text-stone-400 border-[#E5E2DE] dark:border-stone-850"
+                }`}
+                title={appLang === "ru" ? "Голосовой ввод" : "Voice input"}
+              >
+                {isListening ? (
+                  <MicOff className="w-4.5 h-4.5" />
+                ) : (
+                  <Mic className="w-4.5 h-4.5" />
+                )}
+              </button>
+
+              {/* Seamless Live Voice Portal Trigger */}
+              <button
+                type="button"
+                onClick={() => setIsVoicePortalOpen(true)}
+                className="hidden md:flex p-2.5 bg-white dark:bg-[#151413] hover:bg-[#FAF9F8] dark:hover:bg-[#1E1D1B] border border-[#E5E2DE] dark:border-stone-850 text-[#8A857E] dark:text-stone-400 rounded-xl transition-all flex items-center justify-center shrink-0 min-h-[44px] min-w-[44px] cursor-pointer shadow-2xs relative group"
+                title={appLang === "ru" ? "Режим живого голоса (двусторонний)" : "Live Voice Mode (two-way)"}
+              >
+                <Volume2 className="w-4.5 h-4.5" />
+                <span className="absolute top-1 right-1 w-2 h-2 bg-green-500 rounded-full" />
+              </button>
+
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={inputMessage}
+                onChange={(e) => setInputMessage(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && e.ctrlKey) {
+                    e.preventDefault();
+                    handleSendMessage();
+                    return;
+                  }
+
+                  if (showSkillDropdown) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setActiveSkillIndex((prev) => (prev + 1) % filteredSkills.length);
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setActiveSkillIndex((prev) => (prev - 1 + filteredSkills.length) % filteredSkills.length);
+                    } else if (e.key === 'Enter') {
+                      e.preventDefault();
+                      setInputMessage(`/${filteredSkills[activeSkillIndex].name} `);
+                    }
+                  } else {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      handleSendMessage();
+                    }
+                  }
+                }}
+                disabled={isLoadingResponse}
+                className="flex-1 resize-none border-none bg-transparent focus:ring-0 text-sm py-2 px-1 placeholder-[#A8A29E] dark:placeholder-stone-500 text-[#333333] dark:text-stone-200 outline-none min-h-[40px] leading-relaxed max-h-[180px] overflow-y-auto"
+                placeholder={isListening ? "Говорите, идёт запись..." : "Задайте вопрос TRUETYPE..."}
+              />
+              {isLoadingResponse ? (
+                <button
+                  onClick={handleStopResponse}
+                  className="p-2 sm:p-2.5 bg-red-500 hover:bg-red-600 dark:bg-red-600 dark:hover:bg-red-700 text-white rounded-xl transition-all cursor-pointer shadow-xs flex items-center justify-center shrink-0 min-h-[40px] min-w-[40px] sm:min-h-[44px] sm:min-w-[44px]"
+                  title="Остановить генерацию"
+                >
+                  <Square className="w-4 h-4 fill-current text-white animate-pulse" />
+                </button>
+              ) : (
+                <button
+                  onClick={() => handleSendMessage()}
+                  disabled={!inputMessage.trim() && attachedFiles.length === 0}
+                  className="p-2 sm:p-2.5 bg-[#E28D5E] hover:bg-[#D97706] text-white rounded-xl transition-all disabled:opacity-30 cursor-pointer shadow-xs shrink-0 min-h-[40px] min-w-[40px] sm:min-h-[44px] sm:min-w-[44px] flex items-center justify-center"
+                >
+                  <Send className="w-4.5 h-4.5" />
+                </button>
+              )}
+            </div>
+          </div>
+          <p className="text-center text-[10px] text-[#A8A29E] dark:text-stone-500 mt-3 tracking-wide">
+            TRUETYPE это ИИ, проверяйте информацию.
+          </p>
+        </div>
+      </div>
+
+      {/* Profile Settings & Security Modal */}
+      <AnimatePresence>
+        {showProfileModal && (
+          <div className="fixed inset-0 bg-stone-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-[#151413] rounded-2xl border border-[#E5E2DE] dark:border-stone-800 shadow-2xl max-w-md w-full overflow-hidden flex flex-col max-h-[90vh]"
+            >
+              <div className="p-5 border-b border-[#E5E2DE] dark:border-stone-800 bg-[#F3F2F0]/50 dark:bg-[#1E1D1B]/50 flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-2">
+                  <Settings className="w-5 h-5 text-[#E28D5E]" />
+                  <h3 className="font-semibold text-[#1A1A1A] dark:text-stone-100">Панель управления</h3>
+                </div>
+                <button
+                  onClick={() => {
+                    setShowProfileModal(false);
+                    setProfileSuccessMessage("");
+                  }}
+                  className="p-1 rounded-lg text-[#8A857E] dark:text-stone-400 hover:bg-[#EAE8E4] dark:hover:bg-[#2A2927] hover:text-[#1A1A1A] dark:hover:text-stone-100 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Navigation Tabs */}
+              <div className="flex border-b border-[#E5E2DE] dark:border-stone-800 bg-[#FAF9F7] dark:bg-[#1A1918]/30 px-4 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveSettingsTab("profile")}
+                  className={`flex-1 py-3 text-xs font-bold uppercase tracking-wider transition-all border-b-2 flex items-center justify-center gap-1.5 cursor-pointer ${
+                    activeSettingsTab === "profile"
+                      ? "border-[#E28D5E] text-[#E28D5E]"
+                      : "border-transparent text-stone-500 hover:text-stone-700 dark:text-stone-400 dark:hover:text-stone-200"
+                  }`}
+                >
+                  <User className="w-4 h-4" />
+                  <span>Профиль</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveSettingsTab("security")}
+                  className={`flex-1 py-3 text-xs font-bold uppercase tracking-wider transition-all border-b-2 flex items-center justify-center gap-1.5 cursor-pointer ${
+                    activeSettingsTab === "security"
+                      ? "border-[#E28D5E] text-[#E28D5E]"
+                      : "border-transparent text-stone-500 hover:text-stone-700 dark:text-stone-400 dark:hover:text-stone-200"
+                  }`}
+                >
+                  <Shield className="w-4 h-4" />
+                  <span>Безопасность</span>
+                </button>
+              </div>
+
+              {/* Modal Scrollable Content Container */}
+              <div className="flex-1 overflow-y-auto p-6">
+                {activeSettingsTab === "profile" ? (
+                  <form onSubmit={handleUpdateProfile} className="space-y-4">
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#8A857E] dark:text-stone-400 uppercase tracking-wider mb-2">
+                        Отображаемое имя
+                      </label>
+                      <input
+                        type="text"
+                        value={profileNameInput}
+                        onChange={(e) => setProfileNameInput(e.target.value)}
+                        placeholder="Александр"
+                        className="w-full px-4 py-2.5 bg-[#FBF9F7] dark:bg-[#1E1D1B] border border-[#E5E2DE] dark:border-stone-800 rounded-xl text-[#333333] dark:text-stone-200 text-sm focus:outline-none focus:ring-1 focus:ring-[#E28D5E] focus:border-[#E28D5E] transition-all font-sans"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#8A857E] dark:text-stone-400 uppercase tracking-wider mb-2">
+                        Email (только чтение)
+                      </label>
+                      <input
+                        type="email"
+                        value={user.email || ""}
+                        disabled
+                        className="w-full px-4 py-2.5 bg-[#F3F2F0] dark:bg-[#191817] border border-[#E5E2DE] dark:border-stone-800 rounded-xl text-[#8A857E] dark:text-stone-500 text-sm font-mono cursor-not-allowed"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-2">
+                        <label className="block text-[11px] font-bold text-[#8A857E] dark:text-stone-400 uppercase tracking-wider">
+                          Персонализация ИИ
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowProfileModal(false);
+                            setInputMessage("/me");
+                          }}
+                          className="text-[10px] font-bold text-[#E28D5E] hover:text-[#D97706] transition-colors flex items-center gap-1 cursor-pointer"
+                          title="Начать интерактивный диалог настройки"
+                        >
+                          <Sparkles className="w-3 h-3 animate-pulse text-[#E28D5E]" />
+                          <span>Настроить в чате (/me)</span>
+                        </button>
+                      </div>
+                      <textarea
+                        rows={3}
+                        value={profilePersonalizationInput}
+                        onChange={(e) => setProfilePersonalizationInput(e.target.value)}
+                        placeholder="Напишите, как вас зовут, чем занимаетесь и как ИИ должен вам отвечать..."
+                        className="w-full px-4 py-2 bg-[#FBF9F7] dark:bg-[#1E1D1B] border border-[#E5E2DE] dark:border-stone-800 rounded-xl text-[#333333] dark:text-stone-200 text-xs focus:outline-none focus:ring-1 focus:ring-[#E28D5E] focus:border-[#E28D5E] transition-all font-sans resize-none"
+                      />
+                      <p className="text-[10px] text-[#8A857E] dark:text-stone-500 leading-normal mt-1">
+                        Эти данные используются ИИ во всех диалогах. Вы можете редактировать их вручную или через команду <code className="bg-[#FAF9F8] dark:bg-[#1E1D1B] px-1 py-0.5 rounded font-mono">/me</code>.
+                      </p>
+                    </div>
+
+                    {/* Dark Mode toggle section */}
+                    <div className="pt-4 border-t border-[#E5E2DE]/50 dark:border-stone-800">
+                      <label className="block text-[11px] font-bold text-[#8A857E] dark:text-stone-400 uppercase tracking-wider mb-2">
+                        Тема интерфейса
+                      </label>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setThemeMode("light")}
+                          className={`flex-1 py-2 px-1 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                            themeMode === "light"
+                              ? "bg-[#FAF9F8] dark:bg-[#22211F] border-[#E28D5E] text-[#E28D5E]"
+                              : "bg-white dark:bg-[#1A1918] border-[#E5E2DE] dark:border-stone-800 text-stone-600 dark:text-stone-400 hover:bg-[#FAF9F8] dark:hover:bg-[#22211F]"
+                          }`}
+                        >
+                          <Sun className="w-3.5 h-3.5" />
+                          Светлая
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setThemeMode("dark")}
+                          className={`flex-1 py-2 px-1 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                            themeMode === "dark"
+                              ? "bg-[#22211F] dark:bg-[#22211F] border-[#E28D5E] text-[#E28D5E]"
+                              : "bg-white dark:bg-[#1A1918] border-[#E5E2DE] dark:border-stone-800 text-stone-600 dark:text-stone-400 hover:bg-[#FAF9F8] dark:hover:bg-[#22211F]"
+                          }`}
+                        >
+                          <Moon className="w-3.5 h-3.5" />
+                          Тёмная
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setThemeMode("system")}
+                          className={`flex-1 py-2 px-1 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                            themeMode === "system"
+                              ? "bg-[#FAF9F8] dark:bg-[#22211F] border-[#E28D5E] text-[#E28D5E]"
+                              : "bg-white dark:bg-[#1A1918] border-[#E5E2DE] dark:border-stone-800 text-stone-600 dark:text-stone-400 hover:bg-[#FAF9F8] dark:hover:bg-[#22211F]"
+                          }`}
+                        >
+                          <Monitor className="w-3.5 h-3.5" />
+                          Системная
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* AI Loader Style section */}
+                    <div className="pt-4 border-t border-[#E5E2DE]/50 dark:border-stone-800">
+                      <label className="block text-[11px] font-bold text-[#8A857E] dark:text-stone-400 uppercase tracking-wider mb-2">
+                        {appLang === "ru" ? "Анимация ожидания ИИ" : "AI Waiting Animation"}
+                      </label>
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                        <button
+                          type="button"
+                          onClick={() => setLoaderStyle("classic")}
+                          className={`py-2 px-1 rounded-xl border text-[10px] font-semibold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
+                            loaderStyle === "classic"
+                              ? "bg-[#FAF9F8] dark:bg-[#22211F] border-[#E28D5E] text-[#E28D5E]"
+                              : "bg-white dark:bg-[#1A1918] border-[#E5E2DE] dark:border-stone-800 text-stone-600 dark:text-stone-400 hover:bg-[#FAF9F8] dark:hover:bg-[#22211F]"
+                          }`}
+                        >
+                          <span>{appLang === "ru" ? "Классика" : "Classic"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLoaderStyle("minimal")}
+                          className={`py-2 px-1 rounded-xl border text-[10px] font-semibold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
+                            loaderStyle === "minimal"
+                              ? "bg-[#FAF9F8] dark:bg-[#22211F] border-[#E28D5E] text-[#E28D5E]"
+                              : "bg-white dark:bg-[#1A1918] border-[#E5E2DE] dark:border-stone-800 text-stone-600 dark:text-stone-400 hover:bg-[#FAF9F8] dark:hover:bg-[#22211F]"
+                          }`}
+                        >
+                          <span>{appLang === "ru" ? "Мини" : "Minimal"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLoaderStyle("matrix")}
+                          className={`py-2 px-1 rounded-xl border text-[10px] font-semibold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
+                            loaderStyle === "matrix"
+                              ? "bg-[#FAF9F8] dark:bg-[#22211F] border-[#E28D5E] text-[#E28D5E]"
+                              : "bg-white dark:bg-[#1A1918] border-[#E5E2DE] dark:border-stone-800 text-stone-600 dark:text-stone-400 hover:bg-[#FAF9F8] dark:hover:bg-[#22211F]"
+                          }`}
+                        >
+                          <span>{appLang === "ru" ? "Матрица" : "Matrix"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLoaderStyle("wave")}
+                          className={`py-2 px-1 rounded-xl border text-[10px] font-semibold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
+                            loaderStyle === "wave"
+                              ? "bg-[#FAF9F8] dark:bg-[#22211F] border-[#E28D5E] text-[#E28D5E]"
+                              : "bg-white dark:bg-[#1A1918] border-[#E5E2DE] dark:border-stone-800 text-stone-600 dark:text-stone-400 hover:bg-[#FAF9F8] dark:hover:bg-[#22211F]"
+                          }`}
+                        >
+                          <span>{appLang === "ru" ? "Волна" : "Wave"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLoaderStyle("orbit")}
+                          className={`py-2 px-1 rounded-xl border text-[10px] font-semibold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer col-span-2 sm:col-span-1 ${
+                            loaderStyle === "orbit"
+                              ? "bg-[#FAF9F8] dark:bg-[#22211F] border-[#E28D5E] text-[#E28D5E]"
+                              : "bg-white dark:bg-[#1A1918] border-[#E5E2DE] dark:border-stone-800 text-stone-600 dark:text-stone-400 hover:bg-[#FAF9F8] dark:hover:bg-[#22211F]"
+                          }`}
+                        >
+                          <span>{appLang === "ru" ? "Орбита" : "Orbit"}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {profileSuccessMessage && (
+                      <div className="p-3 bg-[#FFFBF0] dark:bg-[#221C14] border border-[#E5E2DE] dark:border-stone-800/80 text-[#D97706] text-xs rounded-xl flex items-center gap-1.5">
+                        <Check className="w-4 h-4 text-[#D97706]" />
+                        <span>{profileSuccessMessage}</span>
+                      </div>
+                    )}
+
+                    <div className="flex justify-end gap-2.5 pt-4 border-t border-[#E5E2DE]/50 dark:border-stone-800">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowProfileModal(false);
+                          setProfileSuccessMessage("");
+                        }}
+                        className="px-4 py-2 bg-white dark:bg-[#1A1918] hover:bg-[#FAF9F8] dark:hover:bg-[#22211F] border border-[#E5E2DE] dark:border-stone-800 text-[#333333] dark:text-stone-300 font-semibold rounded-xl text-xs transition-all cursor-pointer"
+                      >
+                        Закрыть
+                      </button>
+                      <button
+                        type="submit"
+                        className="px-4 py-2 bg-[#E28D5E] hover:bg-[#D97706] text-white font-semibold rounded-xl text-xs transition-all active:scale-[0.98] cursor-pointer"
+                      >
+                        Сохранить изменения
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="space-y-6">
+                    {/* Security Toggles Section */}
+                    <div>
+                      <h4 className="text-[11px] font-bold text-[#8A857E] dark:text-stone-400 uppercase tracking-wider mb-3">
+                        Контроль безопасности запросов ИИ
+                      </h4>
+                      <div className="space-y-3">
+                        {/* Cyber Security Filter Toggle */}
+                        <div className="flex items-center justify-between p-3 bg-[#FAF9F8] dark:bg-[#1E1D1B] border border-[#E5E2DE] dark:border-stone-800 rounded-xl">
+                          <div className="pr-4">
+                            <span className="block text-xs font-semibold text-[#1A1A1A] dark:text-stone-200">
+                              Кибербезопасность / Анализ кода
+                            </span>
+                            <span className="block text-[10px] text-[#8A857E] dark:text-stone-400 mt-0.5 leading-tight">
+                              Обнаружение сканеров, векторов атак, уязвимостей.
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setCyberFilter(!cyberFilter)}
+                            className={`w-9 h-5 rounded-full p-0.5 transition-colors duration-200 focus:outline-none cursor-pointer shrink-0 ${
+                              cyberFilter ? "bg-[#E28D5E]" : "bg-stone-350 dark:bg-stone-700"
+                            }`}
+                          >
+                            <div className={`bg-white w-4 h-4 rounded-full shadow-md transform duration-200 ${cyberFilter ? "translate-x-4" : "translate-x-0"}`} />
+                          </button>
+                        </div>
+
+                        {/* Illegal Activity Filter Toggle */}
+                        <div className="flex items-center justify-between p-3 bg-[#FAF9F8] dark:bg-[#1E1D1B] border border-[#E5E2DE] dark:border-stone-800 rounded-xl">
+                          <div className="pr-4">
+                            <span className="block text-xs font-semibold text-[#1A1A1A] dark:text-stone-200">
+                              Нелегальная деятельность / Угрозы
+                            </span>
+                            <span className="block text-[10px] text-[#8A857E] dark:text-stone-400 mt-0.5 leading-tight">
+                              Предотвращение опасных инструкций, хакинга, взлома.
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setIllegalFilter(!illegalFilter)}
+                            className={`w-9 h-5 rounded-full p-0.5 transition-colors duration-200 focus:outline-none cursor-pointer shrink-0 ${
+                              illegalFilter ? "bg-[#E28D5E]" : "bg-stone-350 dark:bg-stone-700"
+                            }`}
+                          >
+                            <div className={`bg-white w-4 h-4 rounded-full shadow-md transform duration-200 ${illegalFilter ? "translate-x-4" : "translate-x-0"}`} />
+                          </button>
+                        </div>
+
+                        {/* Data Leak Prevention (DLP) Toggle */}
+                        <div className="flex items-center justify-between p-3 bg-[#FAF9F8] dark:bg-[#1E1D1B] border border-[#E5E2DE] dark:border-stone-800 rounded-xl">
+                          <div className="pr-4">
+                            <span className="block text-xs font-semibold text-[#1A1A1A] dark:text-stone-200">
+                              DLP (Защита API-ключей)
+                            </span>
+                            <span className="block text-[10px] text-[#8A857E] dark:text-stone-400 mt-0.5 leading-tight">
+                              Автоматическое обнаружение и маскирование секретных ключей.
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setLeakFilter(!leakFilter)}
+                            className={`w-9 h-5 rounded-full p-0.5 transition-colors duration-200 focus:outline-none cursor-pointer shrink-0 ${
+                              leakFilter ? "bg-[#E28D5E]" : "bg-stone-350 dark:bg-stone-700"
+                            }`}
+                          >
+                            <div className={`bg-white w-4 h-4 rounded-full shadow-md transform duration-200 ${leakFilter ? "translate-x-4" : "translate-x-0"}`} />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Security Logs Section */}
+                    <div className="pt-4 border-t border-[#E5E2DE]/50 dark:border-stone-800">
+                      <div className="flex items-center justify-between mb-3">
+                        <h4 className="text-[11px] font-bold text-[#8A857E] dark:text-stone-400 uppercase tracking-wider">
+                          Журнал инцидентов ИБ ({securityLogs.length})
+                        </h4>
+                        {securityLogs.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={clearSecurityLogs}
+                            className="text-[10px] font-bold text-red-500 hover:text-red-600 transition-colors cursor-pointer"
+                          >
+                            Очистить лог
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="max-h-[180px] overflow-y-auto border border-[#E5E2DE] dark:border-stone-800 rounded-xl divide-y divide-[#E5E2DE] dark:divide-stone-800 bg-[#FAF9F7] dark:bg-[#121110]">
+                        {securityLogs.length === 0 ? (
+                          <div className="p-6 text-center text-xs text-[#8A857E] dark:text-stone-500 italic">
+                            Лог инцидентов пуст. Угроз безопасности не обнаружено.
+                          </div>
+                        ) : (
+                          securityLogs.map((log) => (
+                            <div key={log.id} className="p-3 text-[11px] leading-relaxed">
+                              <div className="flex items-center justify-between mb-1">
+                                <span className="font-mono text-[10px] text-stone-500">
+                                  {new Date(log.timestamp).toLocaleTimeString()}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-full bg-red-100 dark:bg-red-950/40 text-red-600 dark:text-red-400 font-bold text-[9px] uppercase tracking-wide">
+                                  Блокировка ИИ
+                                </span>
+                              </div>
+                              <div className="font-semibold text-stone-700 dark:text-stone-350">
+                                Категория: <span className="text-red-500">{log.threatAction}</span>
+                              </div>
+                              {log.threatTrigger && log.threatTrigger !== "Unknown" && (
+                                <div className="text-[#8A857E] dark:text-stone-400">
+                                  Триггер: <span className="font-mono text-[10px] bg-red-100/30 dark:bg-red-900/15 px-1 rounded">{log.threatTrigger}</span>
+                                </div>
+                              )}
+                              <div className="text-[#8A857E] dark:text-stone-400 mt-1 truncate">
+                                Запрос: <span className="italic">"{log.query}"</span>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end pt-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowProfileModal(false);
+                          setProfileSuccessMessage("");
+                        }}
+                        className="px-5 py-2 bg-white dark:bg-[#1A1918] hover:bg-[#FAF9F8] dark:hover:bg-[#22211F] border border-[#E5E2DE] dark:border-stone-800 text-[#333333] dark:text-stone-300 font-semibold rounded-xl text-xs transition-all cursor-pointer"
+                      >
+                        Закрыть настройки
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          </div>
+        )}
+
+        {showLogoutConfirm && (
+          <div className="fixed inset-0 bg-stone-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-[#151413] rounded-2xl border border-[#E5E2DE] dark:border-stone-800 shadow-2xl max-w-sm w-full overflow-hidden"
+            >
+              <div className="p-5 border-b border-[#E5E2DE] dark:border-stone-800 bg-[#F3F2F0]/50 dark:bg-[#1E1D1B]/50 flex items-center gap-2.5">
+                <LogOut className="w-5 h-5 text-[#E28D5E]" />
+                <h3 className="font-semibold text-[#1A1A1A] dark:text-stone-100 text-sm">Выйти из аккаунта?</h3>
+              </div>
+
+              <div className="p-5 space-y-4">
+                <p className="text-xs text-[#6B6661] dark:text-stone-300 leading-relaxed">
+                  Вы действительно хотите выйти? Вам потребуется снова ввести ваши учетные данные для доступа к истории диалогов.
+                </p>
+
+                <div className="flex justify-end gap-2.5 pt-2">
+                  <button
+                    onClick={() => setShowLogoutConfirm(false)}
+                    className="px-4 py-2 bg-white dark:bg-[#1A1918] hover:bg-[#FAF9F8] dark:hover:bg-[#22211F] border border-[#E5E2DE] dark:border-stone-800 text-[#333333] dark:text-stone-300 font-semibold rounded-xl text-xs transition-all cursor-pointer"
+                  >
+                    Отмена
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowLogoutConfirm(false);
+                      handleSignOut();
+                    }}
+                    className="px-4 py-2 bg-red-500 hover:bg-red-600 dark:bg-red-600 dark:hover:bg-red-700 text-white font-semibold rounded-xl text-xs transition-all active:scale-[0.98] cursor-pointer shadow-xs"
+                  >
+                    Да, выйти
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+
+        {/* Custom chat context menu */}
+        {chatContextMenu && (
+          <div 
+            className="fixed z-50 bg-white dark:bg-[#151413] border border-[#E5E2DE] dark:border-stone-800 rounded-xl shadow-xl py-1.5 w-52 font-sans overflow-hidden"
+            style={{ 
+              top: Math.min(chatContextMenu.y, window.innerHeight - 240), 
+              left: Math.min(chatContextMenu.x, window.innerWidth - 240) 
+            }}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <button
+              onClick={() => {
+                setCurrentSessionId(chatContextMenu.sessionId);
+                setChatContextMenu(null);
+                if (window.innerWidth < 768) {
+                  setIsSidebarOpen(false);
+                }
+              }}
+              className="w-full px-4 py-2 text-left text-xs font-medium text-stone-700 dark:text-stone-300 hover:bg-[#F3F2F0] dark:hover:bg-[#1E1D1B] flex items-center gap-2.5 transition-colors cursor-pointer"
+            >
+              <MessageSquare className="w-3.5 h-3.5 text-stone-500" />
+              <span>Открыть диалог</span>
+            </button>
+
+            <button
+              onClick={() => {
+                const target = sessions.find(s => s.id === chatContextMenu.sessionId);
+                if (target) {
+                  setRenamingSession({ id: target.id, title: target.title });
+                }
+                setChatContextMenu(null);
+              }}
+              className="w-full px-4 py-2 text-left text-xs font-medium text-stone-700 dark:text-stone-300 hover:bg-[#F3F2F0] dark:hover:bg-[#1E1D1B] flex items-center gap-2.5 transition-colors cursor-pointer"
+            >
+              <Edit2 className="w-3.5 h-3.5 text-stone-500" />
+              <span>Переименовать</span>
+            </button>
+
+            <button
+              onClick={() => {
+                handleDuplicateSession(chatContextMenu.sessionId);
+                setChatContextMenu(null);
+              }}
+              className="w-full px-4 py-2 text-left text-xs font-medium text-stone-700 dark:text-stone-300 hover:bg-[#F3F2F0] dark:hover:bg-[#1E1D1B] flex items-center gap-2.5 transition-colors cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5 text-stone-500" />
+              <span>Создать копию</span>
+            </button>
+
+            <button
+              onClick={() => {
+                setClearHistorySessionId(chatContextMenu.sessionId);
+                setChatContextMenu(null);
+              }}
+              className="w-full px-4 py-2 text-left text-xs font-medium text-stone-700 dark:text-stone-300 hover:bg-[#F3F2F0] dark:hover:bg-[#1E1D1B] flex items-center gap-2.5 transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-stone-500" />
+              <span>Очистить историю</span>
+            </button>
+
+            <div className="my-1 border-t border-[#E5E2DE]/50 dark:border-stone-800/60" />
+
+            <button
+              onClick={() => {
+                setDeleteSessionConfirmId(chatContextMenu.sessionId);
+                setChatContextMenu(null);
+              }}
+              className="w-full px-4 py-2 text-left text-xs font-semibold text-red-500 hover:bg-red-50 dark:hover:bg-red-950/20 flex items-center gap-2.5 transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Удалить диалог</span>
+            </button>
+          </div>
+        )}
+
+        {/* Rename chat dialogue modal */}
+        {renamingSession && (
+          <div className="fixed inset-0 bg-stone-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-[#151413] rounded-2xl border border-[#E5E2DE] dark:border-stone-800 shadow-2xl max-w-md w-full overflow-hidden"
+            >
+              <div className="p-5 border-b border-[#E5E2DE] dark:border-stone-800 bg-[#F3F2F0]/50 dark:bg-[#1E1D1B]/50 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Edit2 className="w-4 h-4 text-[#E28D5E]" />
+                  <h3 className="font-semibold text-[#1A1A1A] dark:text-stone-100 text-sm">Переименовать диалог</h3>
+                </div>
+                <button
+                  onClick={() => setRenamingSession(null)}
+                  className="p-1 rounded-lg text-[#8A857E] dark:text-stone-400 hover:bg-[#EAE8E4] dark:hover:bg-[#2A2927] hover:text-[#1A1A1A] dark:hover:text-stone-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleRenameSessionSubmit} className="p-5 space-y-4">
+                <div>
+                  <label className="block text-[10px] font-bold text-[#8A857E] dark:text-stone-400 uppercase tracking-wider mb-2">
+                    Название диалога
+                  </label>
+                  <input
+                    type="text"
+                    value={renamingSession.title}
+                    onChange={(e) => setRenamingSession({ ...renamingSession, title: e.target.value })}
+                    autoFocus
+                    className="w-full px-4 py-2.5 bg-[#FBF9F7] dark:bg-[#1E1D1B] border border-[#E5E2DE] dark:border-stone-800 rounded-xl text-[#333333] dark:text-stone-200 text-xs focus:outline-none focus:ring-1 focus:ring-[#E28D5E] focus:border-[#E28D5E] transition-all font-sans"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setRenamingSession(null)}
+                    className="px-4 py-2 bg-white dark:bg-[#1A1918] hover:bg-[#FAF9F8] dark:hover:bg-[#22211F] border border-[#E5E2DE] dark:border-stone-800 text-[#333333] dark:text-stone-300 font-semibold rounded-xl text-xs transition-all cursor-pointer"
+                  >
+                    Отмена
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 bg-[#E28D5E] hover:bg-[#D97706] text-white font-semibold rounded-xl text-xs transition-all active:scale-[0.98] cursor-pointer shadow-xs"
+                  >
+                    Сохранить
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+
+        {/* Clear dialogue history confirmation modal */}
+        {clearHistorySessionId && (
+          <div className="fixed inset-0 bg-stone-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-[#151413] rounded-2xl border border-[#E5E2DE] dark:border-stone-800 shadow-2xl max-w-sm w-full overflow-hidden"
+            >
+              <div className="p-5 border-b border-[#E5E2DE] dark:border-stone-800 bg-[#F3F2F0]/50 dark:bg-[#1E1D1B]/50 flex items-center gap-2.5">
+                <RefreshCw className="w-5 h-5 text-amber-500 shrink-0" />
+                <h3 className="font-semibold text-[#1A1A1A] dark:text-stone-100 text-sm">Очистить историю?</h3>
+              </div>
+
+              <div className="p-5 space-y-4">
+                <p className="text-xs text-[#6B6661] dark:text-stone-300 leading-relaxed">
+                  Вы действительно хотите удалить все сообщения в этом диалоге? Это действие нельзя отменить, сам диалог сохранится.
+                </p>
+
+                <div className="flex justify-end gap-2.5 pt-2">
+                  <button
+                    onClick={() => setClearHistorySessionId(null)}
+                    className="px-4 py-2 bg-white dark:bg-[#1A1918] hover:bg-[#FAF9F8] dark:hover:bg-[#22211F] border border-[#E5E2DE] dark:border-stone-800 text-[#333333] dark:text-stone-300 font-semibold rounded-xl text-xs transition-all cursor-pointer"
+                  >
+                    Отмена
+                  </button>
+                  <button
+                    onClick={() => handleClearSessionMessages(clearHistorySessionId)}
+                    className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white font-semibold rounded-xl text-xs transition-all active:scale-[0.98] cursor-pointer shadow-xs"
+                  >
+                    Да, очистить
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+
+        {/* Delete session confirmation modal */}
+        {deleteSessionConfirmId && (
+          <div className="fixed inset-0 bg-stone-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-[#151413] rounded-2xl border border-[#E5E2DE] dark:border-stone-800 shadow-2xl max-w-sm w-full overflow-hidden"
+            >
+              <div className="p-5 border-b border-[#E5E2DE] dark:border-stone-800 bg-[#F3F2F0]/50 dark:bg-[#1E1D1B]/50 flex items-center gap-2.5">
+                <Trash2 className="w-5 h-5 text-red-500 shrink-0" />
+                <h3 className="font-semibold text-[#1A1A1A] dark:text-stone-100 text-sm">Удалить этот диалог?</h3>
+              </div>
+
+              <div className="p-5 space-y-4">
+                <p className="text-xs text-[#6B6661] dark:text-stone-300 leading-relaxed">
+                  Вы действительно хотите безвозвратно удалить этот диалог со всеми его сообщениями и файлами?
+                </p>
+
+                <div className="flex justify-end gap-2.5 pt-2">
+                  <button
+                    onClick={() => setDeleteSessionConfirmId(null)}
+                    className="px-4 py-2 bg-white dark:bg-[#1A1918] hover:bg-[#FAF9F8] dark:hover:bg-[#22211F] border border-[#E5E2DE] dark:border-stone-800 text-[#333333] dark:text-stone-300 font-semibold rounded-xl text-xs transition-all cursor-pointer"
+                  >
+                    Отмена
+                  </button>
+                  <button
+                    onClick={() => handleConfirmDeleteSession(deleteSessionConfirmId)}
+                    className="px-4 py-2 bg-red-500 hover:bg-red-600 dark:bg-red-600 dark:hover:bg-red-700 text-white font-semibold rounded-xl text-xs transition-all active:scale-[0.98] cursor-pointer shadow-xs"
+                  >
+                    Да, удалить
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {showIntro && (
+          <motion.div
+            key="intro-screen"
+            initial={{ opacity: 1 }}
+            exit={{ 
+              opacity: 0,
+              transition: { duration: 0.8, ease: "easeInOut" }
+            }}
+            className="fixed inset-0 z-[10000] bg-[#0A0908] flex flex-col items-center justify-center font-sans overflow-hidden"
+          >
+            {/* Ambient glows */}
+            <motion.div 
+              initial={{ opacity: 0, scale: 0.8 }}
+              animate={{ opacity: 0.15, scale: 1.1 }}
+              transition={{ duration: 2, ease: "easeOut" }}
+              className="absolute w-[400px] h-[400px] rounded-full bg-[#E28D5E] blur-[120px] pointer-events-none"
+            />
+            
+            {/* Logo animation container */}
+            <div className="flex flex-col items-center max-w-sm w-full text-center space-y-6 z-10">
+              <div className="relative w-24 h-24 flex items-center justify-center">
+
+                <svg
+                  viewBox="0 0 100 100"
+                  fill="none"
+                  xmlns="http://www.w3.org/2000/svg"
+                  className="w-20 h-20 text-[#E28D5E]"
+                >
+                  {/* Top plate outline */}
+                  <motion.path
+                    d="M20 18H80L74 25H26L20 18Z"
+                    stroke="currentColor"
+                    strokeWidth="3.5"
+                    strokeLinejoin="round"
+                    initial={{ pathLength: 0, opacity: 0 }}
+                    animate={{ pathLength: 1, opacity: 1 }}
+                    transition={{ duration: 1.5, ease: "easeInOut" }}
+                  />
+                  {/* Top plate fill */}
+                  <motion.path
+                    d="M20 18H80L74 25H26L20 18Z"
+                    className="fill-current text-[#E28D5E]"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 0.12 }}
+                    transition={{ delay: 1.2, duration: 0.6 }}
+                  />
+
+                  {/* Bottom plate outline */}
+                  <motion.path
+                    d="M26 75H74L80 82L50 88L20 82L26 75Z"
+                    stroke="currentColor"
+                    strokeWidth="3.5"
+                    strokeLinejoin="round"
+                    initial={{ pathLength: 0, opacity: 0 }}
+                    animate={{ pathLength: 1, opacity: 1 }}
+                    transition={{ duration: 1.5, ease: "easeInOut" }}
+                  />
+                  {/* Bottom plate fill */}
+                  <motion.path
+                    d="M26 75H74L80 82L50 88L20 82L26 75Z"
+                    className="fill-current text-[#E28D5E]"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 0.12 }}
+                    transition={{ delay: 1.2, duration: 0.6 }}
+                  />
+
+                  {/* Upper-left stem outline */}
+                  <motion.path
+                    d="M44.5 25V48.5L40 52V61.5L41.5 60.5L46 56V48.5H50V25H44.5Z"
+                    stroke="currentColor"
+                    strokeWidth="3.5"
+                    strokeLinejoin="round"
+                    initial={{ pathLength: 0, opacity: 0 }}
+                    animate={{ pathLength: 1, opacity: 1 }}
+                    transition={{ duration: 1.5, ease: "easeInOut" }}
+                  />
+                  {/* Upper-left stem fill */}
+                  <motion.path
+                    d="M44.5 25V48.5L40 52V61.5L41.5 60.5L46 56V48.5H50V25H44.5Z"
+                    className="fill-current text-[#E28D5E]"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 0.12 }}
+                    transition={{ delay: 1.2, duration: 0.6 }}
+                  />
+
+                  {/* Lower-right stem outline */}
+                  <motion.path
+                    d="M50 75V51.5L54.5 48V38.5L53 39.5L48.5 44V51.5H44.5V75H50Z"
+                    stroke="currentColor"
+                    strokeWidth="3.5"
+                    strokeLinejoin="round"
+                    initial={{ pathLength: 0, opacity: 0 }}
+                    animate={{ pathLength: 1, opacity: 1 }}
+                    transition={{ duration: 1.5, ease: "easeInOut" }}
+                  />
+                  {/* Lower-right stem fill */}
+                  <motion.path
+                    d="M50 75V51.5L54.5 48V38.5L53 39.5L48.5 44V51.5H44.5V75H50Z"
+                    className="fill-current text-[#E28D5E]"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 0.12 }}
+                    transition={{ delay: 1.2, duration: 0.6 }}
+                  />
+                </svg>
+              </div>
+
+              {/* Text container */}
+              <div className="space-y-2">
+                <motion.h1 
+                  initial={{ letterSpacing: "0.15em", opacity: 0, y: 15 }}
+                  animate={{ letterSpacing: "0.35em", opacity: 1, y: 0 }}
+                  transition={{ delay: 0.5, duration: 1.5, ease: "easeOut" }}
+                  className="text-4xl font-semibold text-white tracking-[0.35em] font-sans pl-[0.35em]"
+                >
+                  TRUETYPE
+                </motion.h1>
+              </div>
+            </div>
+            
+            {/* Quick Loading dots */}
+            <motion.div 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 0.4 }}
+              transition={{ delay: 1.8, duration: 0.5 }}
+              className="absolute bottom-12 flex gap-1.5"
+            >
+              <div className="w-1.5 h-1.5 rounded-full bg-[#E28D5E] animate-bounce [animation-delay:-0.3s]" />
+              <div className="w-1.5 h-1.5 rounded-full bg-[#E28D5E] animate-bounce [animation-delay:-0.15s]" />
+              <div className="w-1.5 h-1.5 rounded-full bg-[#E28D5E] animate-bounce" />
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AttachmentPreviewModal
+        isOpen={isPreviewOpen}
+        onClose={() => setIsPreviewOpen(false)}
+        files={previewFiles}
+        startIndex={previewStartIndex}
+      />
+
+      <ArtifactPanel
+        artifact={activeArtifact}
+        onClose={() => setActiveArtifact(null)}
+      />
+
+      <LiveVoicePortal
+        isOpen={isVoicePortalOpen}
+        onClose={() => setIsVoicePortalOpen(false)}
+        appLang={appLang}
+        onSendMessage={handleLiveVoiceMessage}
+      />
+
+    </div>
+  );
+}
